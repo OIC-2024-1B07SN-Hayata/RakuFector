@@ -67,12 +67,12 @@ public partial class FootswitchPage : UserControl, INotifyPropertyChanged
 
     private static string? GetEffectAssignment(EffectItem effect)
     {
-        return effect.ShortName switch
+        return effect.SlotName switch
         {
             "DRIVE A" => "Distortion ON/OFF",
             "DRIVE B" => "Drive B ON/OFF",
             "AMP" => "AMP ON/OFF",
-            "Delay" => "Delay ON/OFF",
+            "DELAY" => "Delay ON/OFF",
             _ => null
         };
     }

@@ -227,7 +227,7 @@
         VerticalScrollBarVisibility="Auto"
         HorizontalScrollBarVisibility="Disabled">
 
-        <Grid Margin="22">
+        <Grid x:Name="ToneLayout" Margin="22">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="20"/>
@@ -350,6 +350,7 @@
 
             <!-- 選択中エフェクト -->
             <Border
+                x:Name="EffectAdjustPanel"
                 Grid.Row="2"
                 Padding="22"
                 Background="#101720"
