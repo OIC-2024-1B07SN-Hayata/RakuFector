@@ -2,10 +2,12 @@
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Globalization;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
 using FXForge.AudioEffects;
@@ -85,6 +87,8 @@ public partial class TonePage : UserControl, INotifyPropertyChanged
             }
 
             _selectedEffect = value;
+
+            // 編集画面とカードの白い選択枠を更新する。
             OnPropertyChanged();
         }
     }
@@ -822,6 +826,7 @@ public partial class TonePage : UserControl, INotifyPropertyChanged
             "AMPのTrebleは3.2kHzを基準に高域を調整します。\n" +
             "AMPのHighは6kHz付近の高域を調整します。\n" +
             "どちらも50が補正なしの位置です。\n\n" +
+            "白い太枠のカードが現在の設定対象です。\n" +
             "DRIVE A/Bはカードを押したまま、もう一方のカードへドラッグすると順序を交換できます。\n" +
             "矢印は表示のみです。\n" +
             "種類を変更するとノブは初期値に戻ります。\n" +
@@ -872,8 +877,6 @@ public partial class TonePage : UserControl, INotifyPropertyChanged
         _dragStart = e.GetPosition(this);
         _pressedEffectCard = button;
 
-        // Button標準の押下処理より先に扱い、
-        // カード全体でドラッグ待機する。
         e.Handled = true;
 
         if (!button.CaptureMouse())
@@ -925,8 +928,6 @@ public partial class TonePage : UserControl, INotifyPropertyChanged
             return;
         }
 
-        // 通常のマウスキャプチャを解除して、
-        // WPFのドラッグ処理へ制御を渡す。
         ClearEffectPress();
 
         var data = new DataObject(
@@ -960,8 +961,6 @@ public partial class TonePage : UserControl, INotifyPropertyChanged
             return;
         }
 
-        // ドラッグ開始距離に達しなかった場合は、
-        // MouseDownで行った選択だけで終了する。
         ClearEffectPress();
 
         e.Handled = true;
@@ -1005,7 +1004,6 @@ public partial class TonePage : UserControl, INotifyPropertyChanged
             ? DragDropEffects.Move
             : DragDropEffects.None;
 
-        // カード側で判定を確定する。
         e.Handled = true;
     }
 
@@ -1036,7 +1034,6 @@ public partial class TonePage : UserControl, INotifyPropertyChanged
             return;
         }
 
-        // CollectionChanged経由でDSPの順序も更新される。
         Effects.Move(from, to);
 
         SelectedEffect = source;
@@ -1080,7 +1077,6 @@ public partial class TonePage : UserControl, INotifyPropertyChanged
             return false;
         }
 
-        // 固定カードをまたぐ移動は受け付けない。
         int first = Math.Min(from, to);
         int last = Math.Max(from, to);
 
@@ -1104,5 +1100,35 @@ public partial class TonePage : UserControl, INotifyPropertyChanged
         PropertyChanged?.Invoke(
             this,
             new PropertyChangedEventArgs(propertyName));
+    }
+}
+
+/// <summary>
+/// 各カードと現在選択中のエフェクトを比較する。
+/// TonePage.xaml.cs内に置くため、新規ファイルは不要。
+/// </summary>
+public sealed class ToneCardSelectionConverter : IMultiValueConverter
+{
+    public object Convert(
+        object[] values,
+        Type targetType,
+        object parameter,
+        CultureInfo culture)
+    {
+        return values.Length >= 2 &&
+               values[0] is EffectItem card &&
+               values[1] is EffectItem selected &&
+               ReferenceEquals(card, selected);
+    }
+
+    public object[] ConvertBack(
+        object value,
+        Type[] targetTypes,
+        object parameter,
+        CultureInfo culture)
+    {
+        return targetTypes
+            .Select(_ => Binding.DoNothing)
+            .ToArray();
     }
 }
