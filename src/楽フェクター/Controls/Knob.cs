@@ -1,4 +1,5 @@
-﻿using System.Globalization;
+﻿using System;
+using System.Globalization;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -96,11 +97,30 @@ public sealed class Knob : FrameworkElement
         set => SetValue(DisplayTextProperty, value);
     }
 
+    // 通常操作の変更量は従来どおり。
     private double Increment =>
-        Step > 0 ? Step : (Maximum - Minimum) / 100;
+        Step > 0
+            ? Step
+            : (Maximum - Minimum) / 100;
+
+    // 通常の数値は1ずつ。
+    // 離散選択のノブは既存の選択刻みを使用する。
+    private double FineIncrement =>
+        Step > 0 ? Step : 1.0;
+
+    // Shiftドラッグ時の操作感。
+    // 大きくすると、よりゆっくり値が変わる。
+    private const double FineDragPixelsPerStep = 6.0;
+
+    private static bool ShiftPressed =>
+        (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
 
     private Point _start;
+    private Point _lastPosition;
     private double _initial;
+    private double _fineRemainder;
+    private bool _dragging;
+    private bool _fineDrag;
 
     public Knob()
     {
@@ -110,60 +130,204 @@ public sealed class Knob : FrameworkElement
 
     private void Change(double value)
     {
+        if (!double.IsFinite(value) ||
+            !double.IsFinite(Minimum) ||
+            !double.IsFinite(Maximum) ||
+            Maximum <= Minimum)
+        {
+            return;
+        }
+
         if (Step > 0)
         {
             value =
-                Math.Round(value / Step, MidpointRounding.AwayFromZero) *
-                Step;
+                Math.Round(
+                    value / Step,
+                    MidpointRounding.AwayFromZero) * Step;
         }
 
+        // SetCurrentValueを使うValueプロパティを通して、
+        // 既存のバインディングを維持する。
         Value = Math.Clamp(value, Minimum, Maximum);
     }
 
     protected override void OnMouseLeftButtonDown(
         MouseButtonEventArgs e)
     {
+        base.OnMouseLeftButtonDown(e);
+
         Focus();
 
-        _start = e.GetPosition(this);
-        _initial = Value;
+        RebaseDrag(
+            e.GetPosition(this),
+            ShiftPressed);
 
-        CaptureMouse();
+        _dragging = CaptureMouse();
+
         e.Handled = true;
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
-        if (IsMouseCaptured)
+        base.OnMouseMove(e);
+
+        if (!_dragging || !IsMouseCaptured)
         {
+            return;
+        }
+
+        if (e.LeftButton != MouseButtonState.Pressed)
+        {
+            ReleaseMouseCapture();
+            return;
+        }
+
+        ApplyDrag(
+            e.GetPosition(this),
+            ShiftPressed);
+
+        e.Handled = true;
+    }
+
+    private void RebaseDrag(
+        Point position,
+        bool fine)
+    {
+        _start = position;
+        _lastPosition = position;
+        _initial = Value;
+        _fineRemainder = 0;
+        _fineDrag = fine;
+    }
+
+    private void ApplyDrag(
+        Point position,
+        bool fine)
+    {
+        if (_fineDrag != fine)
+        {
+            // ドラッグ途中でShiftを押したり離したりした場合は、
+            // 現在値を基準にし直して値の飛びを防ぐ。
+            RebaseDrag(_lastPosition, fine);
+        }
+
+        if (fine)
+        {
+            // 上方向がプラス、下方向がマイナス。
+            _fineRemainder +=
+                _lastPosition.Y - position.Y;
+
+            double steps = Math.Truncate(
+                _fineRemainder / FineDragPixelsPerStep);
+
+            if (steps != 0)
+            {
+                Change(
+                    Value + steps * FineIncrement);
+
+                _fineRemainder -=
+                    steps * FineDragPixelsPerStep;
+            }
+
+            // 上限・下限の外へ動かした距離を貯めない。
+            // 反対へ動かしたときにすぐ操作を再開できる。
+            if ((Value >= Maximum && _fineRemainder > 0) ||
+                (Value <= Minimum && _fineRemainder < 0))
+            {
+                _fineRemainder = 0;
+            }
+        }
+        else
+        {
+            // 通常ドラッグは従来の感度を維持。
             Change(
                 _initial +
-                (_start.Y - e.GetPosition(this).Y) *
+                (_start.Y - position.Y) *
                 (Maximum - Minimum) / 180);
         }
+
+        _lastPosition = position;
     }
 
     protected override void OnMouseLeftButtonUp(
         MouseButtonEventArgs e)
     {
-        ReleaseMouseCapture();
+        base.OnMouseLeftButtonUp(e);
+
+        if (IsMouseCaptured)
+        {
+            ReleaseMouseCapture();
+        }
+
+        _dragging = false;
+        _fineRemainder = 0;
+
         e.Handled = true;
     }
 
-    protected override void OnMouseWheel(MouseWheelEventArgs e)
+    protected override void OnLostMouseCapture(
+        MouseEventArgs e)
     {
-        Change(Value + Math.Sign(e.Delta) * Increment);
+        base.OnLostMouseCapture(e);
+
+        _dragging = false;
+        _fineRemainder = 0;
+    }
+
+    protected override void OnMouseWheel(
+        MouseWheelEventArgs e)
+    {
+        base.OnMouseWheel(e);
+
+        if (e.Delta == 0)
+        {
+            return;
+        }
+
+        double increment = ShiftPressed
+            ? FineIncrement
+            : Increment;
+
+        Change(
+            Value + Math.Sign(e.Delta) * increment);
+
+        if (_dragging && IsMouseCaptured)
+        {
+            RebaseDrag(
+                e.GetPosition(this),
+                ShiftPressed);
+        }
+
         e.Handled = true;
     }
 
     protected override void OnKeyDown(KeyEventArgs e)
     {
+        base.OnKeyDown(e);
+
+        double increment = ShiftPressed
+            ? FineIncrement
+            : Increment;
+
         if (e.Key is Key.Up or Key.Right)
-            Change(Value + Increment);
+        {
+            Change(Value + increment);
+        }
         else if (e.Key is Key.Down or Key.Left)
-            Change(Value - Increment);
+        {
+            Change(Value - increment);
+        }
         else
+        {
             return;
+        }
+
+        if (_dragging && IsMouseCaptured)
+        {
+            RebaseDrag(
+                Mouse.GetPosition(this),
+                ShiftPressed);
+        }
 
         e.Handled = true;
     }
@@ -200,6 +364,7 @@ public sealed class Knob : FrameworkElement
         }
 
         path.Freeze();
+
         return path;
     }
 
@@ -215,14 +380,16 @@ public sealed class Knob : FrameworkElement
         double diameter =
             Math.Min(ActualWidth, ActualHeight) - 20;
 
-        double radius = Math.Max(1, diameter / 2);
+        double radius =
+            Math.Max(1, diameter / 2);
 
         var center = new Point(
             ActualWidth / 2,
             ActualHeight / 2);
 
         var basePen = new Pen(
-            new SolidColorBrush(Color.FromRgb(62, 69, 77)),
+            new SolidColorBrush(
+                Color.FromRgb(62, 69, 77)),
             12)
         {
             StartLineCap = PenLineCap.Round,
@@ -256,7 +423,9 @@ public sealed class Knob : FrameworkElement
 
         string label =
             DisplayText ??
-            Value.ToString("0", CultureInfo.CurrentCulture);
+            Value.ToString(
+                "0",
+                CultureInfo.CurrentCulture);
 
         double fontSize =
             Math.Clamp(diameter * .29, 24, 58);
@@ -265,7 +434,8 @@ public sealed class Knob : FrameworkElement
         {
             fontSize = Math.Min(
                 fontSize,
-                diameter * .8 / Math.Max(1, label.Length));
+                diameter * .8 /
+                Math.Max(1, label.Length));
         }
 
         var text = new FormattedText(
