@@ -145,8 +145,13 @@ public partial class DrumEditorView
     void ResetRange(){playheadTick=0;selectedBars.Clear();barAnchor=loopFirst=loopLast=0;rangeLoop=false;ApplyLoopToAudio();}
     void EditToolbarBlankClick(object sender, MouseButtonEventArgs e)
     {
-        if(ReferenceEquals(e.OriginalSource, sender) && Keyboard.Modifiers == ModifierKeys.None)
-            ClearBarSelection();
+        if (!ReferenceEquals(e.OriginalSource, EditControlsArea) &&
+            !ReferenceEquals(e.OriginalSource, EditToolbar) &&
+            !ReferenceEquals(e.OriginalSource, EditToolHint)) return;
+
+        Keyboard.Focus(this);
+        if (!busy && Keyboard.Modifiers == ModifierKeys.None) ClearEditSelection();
+        e.Handled = true;
     }
 
     void ClearBarSelection()
@@ -181,9 +186,15 @@ public partial class DrumEditorView
     {
         var bars=new MenuItem{Header="小節編集"};menu.Items.Add(bars);
         MenuItem Add(MenuItem parent,string title,Action action){var item=new MenuItem{Header=title};item.Click+=(_,_)=>Safe(action);parent.Items.Add(item);return item;}
-        var copy=Add(bars,"小節をコピー",CopyBars);var paste=Add(bars,"小節を貼り付け",()=>PasteBars(false));var duplicate=Add(bars,"小節を複製",()=>PasteBars(true));
+        var copy=Add(bars,"小節をコピー (Ctrl+Shift+C)",CopyBars);var paste=Add(bars,"小節を貼り付け (Ctrl+Shift+V)",()=>PasteBars(false));var duplicate=Add(bars,"小節を複製",()=>PasteBars(true));
         var notesMenu=new MenuItem{Header="音符編集"};menu.Items.Add(notesMenu);
         Add(notesMenu,"全選択 (Ctrl+A)",SelectAllNotes);Add(notesMenu,"コピー (Ctrl+C)",()=>CopySelectedNotes());Add(notesMenu,"切り取り (Ctrl+X)",()=>CopySelectedNotes(true));Add(notesMenu,"貼り付け (Ctrl+V)",PasteSelectedNotes);
+        var duplicateNotes = Add(notesMenu, "選択音符を複製 (Ctrl+D)", DuplicateSelectedNotes);
+        Add(notesMenu, "選択を解除 (Ctrl+Shift+A)", ClearEditSelection);
+        Add(notesMenu, "選択範囲を拡大 (Shift+Z)", ZoomToSelection);
+        menu.Opened += (_, _) => duplicateNotes.IsEnabled = !IsPlaying && selectedNotes.Count > 0;
+        CopyBarsButton.ToolTip = "小節コピー (Ctrl+Shift+C)";
+        PasteBarsButton.ToolTip = "小節貼り付け (Ctrl+Shift+V)";
         var strength=new MenuItem{Header="選択音符の強さ"};menu.Items.Add(strength);Add(strength,"同じ値に設定",()=>EditVelocities(false));Add(strength,"増減",()=>EditVelocities(true));
         menu.Opened+=(_,_)=>{bars.IsEnabled=!IsPlaying;copy.IsEnabled=hasContinuousBars;duplicate.IsEnabled=true;paste.IsEnabled=barClipboard!=null&&hasContinuousBars;strength.IsEnabled=selectedNotes.Count>0;};
     }
@@ -287,6 +298,7 @@ public partial class DrumEditorView
     {
         var settings=UiSettingsStore.Load(UiSettingsStore.DefaultPath);if(settings==null)return;
         countInEnabled=settings.CountIn;
+        followPlayback = settings.FollowPlayback;
         zoomPercent=ZoomValues.Contains(settings.ZoomPercent)?settings.ZoomPercent:100;restoredRatio=settings.VelocityRatio;midiFolder=Directory.Exists(settings.MidiFolder)?settings.MidiFolder:null;
     }
     void SaveUiPreferences()
@@ -299,7 +311,7 @@ public partial class DrumEditorView
                 ? new Rect(window.Left, window.Top, window.ActualWidth, window.ActualHeight)
                 : window?.RestoreBounds ?? new Rect(0, 0, 1600, 960);
             double total=RollArea.RowDefinitions[1].ActualHeight+RollArea.RowDefinitions[3].ActualHeight;
-            UiSettingsStore.Save(UiSettingsStore.DefaultPath,new(bounds.Left,bounds.Top,Math.Max(1000,bounds.Width),Math.Max(700,bounds.Height),window?.WindowState==WindowState.Maximized,total>0?RollArea.RowDefinitions[3].ActualHeight/total:.3,midiFolder,zoomPercent,countInEnabled));
+            UiSettingsStore.Save(UiSettingsStore.DefaultPath,new(bounds.Left,bounds.Top,Math.Max(1000,bounds.Width),Math.Max(700,bounds.Height),window?.WindowState==WindowState.Maximized,total>0?RollArea.RowDefinitions[3].ActualHeight/total:.3,midiFolder,zoomPercent,countInEnabled,followPlayback));
         }
         catch(Exception ex) when(ex is IOException or UnauthorizedAccessException){ }
     }

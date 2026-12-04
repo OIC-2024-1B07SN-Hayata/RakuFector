@@ -86,31 +86,56 @@ public sealed class DrumGrid : FrameworkElement
             }
         if(SelectedBars.Count > 0)
         {
-            double barWidth = Pattern.BeatsPerBar * 4 * Step;
+            double selectionBarWidth = Pattern.BeatsPerBar * 4 * Step;
             var fill = new SolidColorBrush(Color.FromArgb(55,60,211,163));
             foreach(int bar in SelectedBars)
-                dc.DrawRectangle(fill, null, new Rect((bar - 1) * barWidth, 0, barWidth, Height));
+                dc.DrawRectangle(fill, null, new Rect((bar - 1) * selectionBarWidth, 0, selectionBarWidth, Height));
         }
         var scroll = FindScrollViewer();
         double offset = scroll?.HorizontalOffset ?? 0, visible = scroll?.ViewportWidth ?? Width;
-        int first = Math.Max(0, (int)(offset / Step) - 1), last = Math.Min((int)(Width / Step), (int)((offset + visible) / Step) + 2);
-        for (int step = first; step <= last; step++)
+        double gridTop = Part == GridPart.Ruler ? 42 : 0;
+        double pixelsPerTick = Step / 240;
+        double beatWidth = 960 * pixelsPerTick;
+        int barTicks = Pattern.BeatsPerBar * 960;
+        double barWidth = barTicks * pixelsPerTick;
+        int barStride = 1;
+        while (barWidth * barStride < 56) barStride *= 2;
+
+        void DrawTicks(int spacing, Action<int, double> draw)
         {
-            double x = step * Step;
-            bool bar = step % (Pattern.BeatsPerBar * 4) == 0, beat = step % 4 == 0;
-            if(beat || (step*240)%GridTiming.Step(Pattern.GridDivision)==0)dc.DrawLine(bar ? BarLine : beat ? BeatLine : ThinLine, new Point(x, 0), new Point(x, Height));
-            if (Part == GridPart.Ruler && beat && step < Width / Step && (bar || Step*4>=48) && (!bar || step/(Pattern.BeatsPerBar*4)%Math.Max(1,(int)Math.Ceiling(48/(Step*Pattern.BeatsPerBar*4)))==0))
-                Text(dc, bar ? $"{step / (Pattern.BeatsPerBar * 4) + 1}" : $"{step / (Pattern.BeatsPerBar * 4) + 1}.{step / 4 % Pattern.BeatsPerBar + 1}", x + 5, 48, bar ? White : Muted);
+            int first = Math.Max(0, (int)Math.Floor(offset / pixelsPerTick / spacing)) * spacing;
+            int last = Math.Min(Pattern.Length, (int)Math.Ceiling((offset + visible) / pixelsPerTick));
+            for (int tick = first; tick <= last; tick += spacing) draw(tick, tick * pixelsPerTick);
         }
-        
-        int subdivision=GridTiming.Step(Pattern.GridDivision);
-        if(subdivision!=240 && subdivision/240d*Step>=4)
+
+        if (barWidth >= 8)
+            DrawTicks(barTicks, (tick, x) => dc.DrawLine(BarLine, new Point(x, gridTop), new Point(x, Height)));
+        else
+            DrawTicks(barTicks * barStride, (tick, x) => dc.DrawLine(BarLine, new Point(x, gridTop), new Point(x, Height)));
+        if (beatWidth >= 14)
+            DrawTicks(960, (tick, x) =>
+            {
+                if (tick % barTicks != 0) dc.DrawLine(BeatLine, new Point(x, gridTop), new Point(x, Height));
+            });
+        int subdivision = GridTiming.Step(Pattern.GridDivision);
+        if (subdivision * pixelsPerTick >= 8)
+            DrawTicks(subdivision, (tick, x) =>
+            {
+                if (tick % 960 != 0) dc.DrawLine(ThinLine, new Point(x, gridTop), new Point(x, Height));
+            });
+        if (Part == GridPart.Ruler)
         {
-            int begin=Math.Max(0,(int)(offset/Step*240)/subdivision*subdivision);
-            int end=Math.Min(Pattern.Length,(int)((offset+visible)/Step*240)+subdivision);
-            for(int tick=begin;tick<end;tick+=subdivision)
-                if(tick%240!=0)dc.DrawLine(ThinLine,new Point(tick/240d*Step,0),new Point(tick/240d*Step,Height));
+            DrawTicks(barTicks * barStride, (tick, x) =>
+            {
+                if (tick < Pattern.Length) Text(dc, $"{tick / barTicks + 1}", x + 4, 48, White);
+            });
+            if (beatWidth >= 44)
+                DrawTicks(960, (tick, x) =>
+                {
+                    if (tick % barTicks != 0) Text(dc, $"{tick / barTicks + 1}.{tick % barTicks / 960 + 1}", x + 4, 48, Muted);
+                });
         }
+
 
         if (Part != GridPart.Ruler)
             foreach (var note in Pattern.Notes)
@@ -138,7 +163,7 @@ public sealed class DrumGrid : FrameworkElement
         if(Part==GridPart.Notes)dc.DrawLine(new Pen(White,1){DashStyle=DashStyles.Dash},new Point(CursorTick/240d*Step,0),new Point(CursorTick/240d*Step,Height));
         if(box is {} area)dc.DrawRectangle(null,new Pen(Accent,1.5),area);
         // The start line remains visible while stopped, matching the design.
-        double playX = PlayTick / 240 * Step;
+        double playX = PlayTick / 240d * Step;
         if(Part==GridPart.Ruler)
         {
             var rail = new LinearGradientBrush(
@@ -146,21 +171,15 @@ public sealed class DrumGrid : FrameworkElement
             dc.DrawRectangle(rail,null,new Rect(0,0,Width,42));
             dc.DrawLine(new Pen(ColorBrush("#38434F"),1),new Point(0,.5),new Point(Width,.5));
             dc.DrawLine(new Pen(ColorBrush("#35414A"),1),new Point(0,41.5),new Point(Width,41.5));
-            double barWidth=Pattern.BeatsPerBar*4*Step;
-            int firstBar=Math.Max(0,(int)(offset/barWidth));
-            int lastBar=Math.Min(Pattern.Bars,(int)((offset+visible)/barWidth)+1);
-            int stride=Math.Max(1,(int)Math.Ceiling(10/barWidth));
-            for(int bar=firstBar;bar<=lastBar;bar+=stride)
-            {
-                double x=bar*barWidth;
-                dc.DrawLine(new Pen(ColorBrush("#65717C"),1),new Point(x,29),new Point(x,41));
-                if(Step*4>=14)
-                    for(int beat=1;beat<Pattern.BeatsPerBar;beat++)
-                    {
-                        double beatX=x+beat*4*Step;
-                        dc.DrawLine(new Pen(ColorBrush("#3C4853"),1),new Point(beatX,35),new Point(beatX,41));
-                    }
-            }
+            var barMark = new Pen(ColorBrush("#65717C"), 1);
+            var beatMark = new Pen(ColorBrush("#3C4853"), 1);
+            DrawTicks(barTicks * (barWidth >= 8 ? 1 : barStride),
+                (tick, x) => dc.DrawLine(barMark, new Point(x, 29), new Point(x, 41)));
+            if (beatWidth >= 14)
+                DrawTicks(960, (tick, x) =>
+                {
+                    if (tick % barTicks != 0) dc.DrawLine(beatMark, new Point(x, 35), new Point(x, 41));
+                });
             double filled=Math.Clamp(playX,0,Width);
             if(filled>0)
             {

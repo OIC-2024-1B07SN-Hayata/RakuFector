@@ -9,7 +9,7 @@ using DrumEditor.Files;
 namespace DrumEditor.Views;
 public partial class DrumEditorView
 {
-    static readonly int[] ZoomValues=[0,25,50,75,100,150,200,300,400];
+    static readonly int[] ZoomValues=[0,10,15,20,25,50,75,100,150,200,300,400];
     int zoomPercent=100;
     SampleKit? preparedKit;
     TextBlock? polishState,zoomLabel;
@@ -22,6 +22,7 @@ public partial class DrumEditorView
         RangeText.Visibility=Visibility.Collapsed;
         Button("−",()=>ZoomAt(-1));zoomLabel=new TextBlock{Text="100%",VerticalAlignment=VerticalAlignment.Center,Width=40};toolbar.Children.Add(zoomLabel);Button("＋",()=>ZoomAt(1));Button("全体",()=>SetZoom(0));
         Button("プリセット",Presets);
+        InitializePlaybackFollow(toolbar);
         polishState=new TextBlock{FontSize=11,Margin=new Thickness(12,0,12,0),TextTrimming=TextTrimming.CharacterEllipsis};
         var row=(Grid)Hint.Parent;var line=new DockPanel{LastChildFill=true};Grid.SetRow(line,5);row.Children.Remove(Hint);Hint.Margin=new Thickness(12,2,12,0);DockPanel.SetDock(Hint,Dock.Top);line.Children.Add(Hint);line.Children.Add(polishState);row.Children.Add(line);
         row.RowDefinitions[5].Height=new GridLength(48);
@@ -42,15 +43,35 @@ public partial class DrumEditorView
     void UpdatePolishStatus()
     {
         if(polishState==null)return;
-        if(zoomLabel!=null)zoomLabel.Text=zoomPercent==0?"全体":zoomPercent+"%";
+        if (zoomLabel != null) zoomLabel.Text = fittedStep.HasValue ? "選択" : zoomPercent == 0 ? "全体" : zoomPercent + "%";
         polishState.Text=$"{InstrumentCatalog.Get(P.SelectedInstrument).Name} · 選択{selectedNotes.Count}音 · {RangeText.Text} · {(polishDirty?"未保存":"保存済み")} · {(audio?.WaitingForLoop==true?"次のループで反映":"反映済み")} · {audio?.PhraseStatus}";
     }
     void SetZoom(int value,double? anchor=null)
     {
         double x=anchor??Scroller.ViewportWidth/2,tick=(Scroller.HorizontalOffset+x)/DrumGrid.Step*240;
+        PausePlaybackFollow();
+        fittedStep = null;
         zoomPercent=value;UpdateLayoutWidths();Scroller.UpdateLayout();Scroller.ScrollToHorizontalOffset(Math.Max(0,tick/240*DrumGrid.Step-x));UpdatePolishStatus();
     }
-    void ZoomAt(int direction,double? anchor=null){int index=Array.IndexOf(ZoomValues,zoomPercent);SetZoom(ZoomValues[Math.Clamp(index+direction,0,ZoomValues.Length-1)],anchor);}
+    double GetFullZoomStep(double verticalBar) =>
+        Math.Max(.01, Math.Max(0, Scroller.ActualWidth - verticalBar - 1) / (P.Length / 240d));
+
+    void ZoomAt(int direction, double? anchor = null)
+    {
+        if (direction < 0 && zoomPercent == 0 && !fittedStep.HasValue) return;
+
+        double step = DrumGrid.Step;
+        const double tolerance = .01;
+        if (direction > 0)
+        {
+            int larger = ZoomValues.FirstOrDefault(value => 30 * value / 100d > step + tolerance);
+            if (larger > 0) SetZoom(larger, anchor);
+            return;
+        }
+
+        int smaller = ZoomValues.LastOrDefault(value => value > 0 && 30 * value / 100d < step - tolerance);
+        if (smaller > 0) SetZoom(smaller, anchor);
+    }
     void EditNoteDynamics()
     {
         var note = P.Notes.FirstOrDefault(n => n.Id == contextNoteId);

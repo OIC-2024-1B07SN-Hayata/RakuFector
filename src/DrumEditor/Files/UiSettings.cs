@@ -1,7 +1,7 @@
 using System.Text.Json;
 namespace DrumEditor.Files;
 
-public sealed record UiSettings(double Left,double Top,double Width,double Height,bool Maximized,double VelocityRatio,string? MidiFolder, int ZoomPercent = 100, bool CountIn = true);
+public sealed record UiSettings(double Left,double Top,double Width,double Height,bool Maximized,double VelocityRatio,string? MidiFolder, int ZoomPercent = 100, bool CountIn = true, bool FollowPlayback = true);
 public static class UiSettingsStore
 {
     public static string DefaultPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"DrumEditor","ui-settings.json");
