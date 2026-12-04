@@ -90,7 +90,7 @@
                     </ItemsControl.ItemsPanel>
                     <ItemsControl.ItemTemplate>
                         <DataTemplate>
-                            <Border  Height="240" Margin="3,0,13,16" Background="#0D1722" BorderBrush="#203447" BorderThickness="1" CornerRadius="12" Padding="17" AllowDrop="True" PreviewDragOver="SwitchCard_DragOver" PreviewDrop="SwitchCard_Drop">
+                       <Border  Height="240" Margin="3,0,13,16" Background="#0D1722" BorderBrush="#203447" BorderThickness="1" CornerRadius="12" Padding="17" AllowDrop="True" PreviewDragOver="SwitchCard_DragOver" PreviewDrop="SwitchCard_Drop">
                                 <Grid>
                                     <Grid.RowDefinitions>
                                         <RowDefinition Height="73"/>
