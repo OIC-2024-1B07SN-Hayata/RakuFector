@@ -42,7 +42,11 @@ public partial class DrumEditorView
     {
         // Preserve small wheel deltas from precision touchpads instead of rounding to lines.
         double distance=delta*48d/120*(nativeHorizontal?1:-1);
-        if(horizontal)target.ScrollToHorizontalOffset(target.HorizontalOffset+distance);
+        if (horizontal)
+        {
+            if (target == Scroller) PausePlaybackFollow();
+            target.ScrollToHorizontalOffset(target.HorizontalOffset + distance);
+        }
         else target.ScrollToVerticalOffset(target.VerticalOffset+distance);
     }
     void TrackpadWheel(object sender,MouseWheelEventArgs e)

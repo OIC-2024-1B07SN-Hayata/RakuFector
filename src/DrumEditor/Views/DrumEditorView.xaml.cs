@@ -68,12 +68,32 @@ public partial class DrumEditorView : UserControl
         {
             if (requestedPlay && (audio?.Playing == true || audio?.Connected != true)) requestedPlay = false;
             if(IsPlaying && !requestedPlay) playheadTick=(int)(audio?.Tick??playheadTick);
+            TrackPlaybackPosition();
             foreach (var grid in Grids()) { grid.Playing = IsPlaying; grid.PlayTick = playheadTick; grid.InvalidateVisual(); }
             UpdateTransport();
         };
         timer.Start();
-        Loaded += async (_, _) => { if (audio is null && !preparingAudio) await PrepareAudio(); };
+        IsVisibleChanged += (_, e) =>
+        {
+            if (e.NewValue is true) QueueEditorFocus();
+        };
+        Loaded += async (_, _) =>
+        {
+            QueueEditorFocus();
+            if (audio is null && !preparingAudio) await PrepareAudio();
+        };
     }
+    void QueueEditorFocus()
+    {
+        // Navigation buttons can retain focus until the page switch has finished.
+        _ = Dispatcher.InvokeAsync(() =>
+        {
+            if (!disposed && IsLoaded && IsVisible && !IsKeyboardFocusWithin &&
+                Window.GetWindow(this) is { IsActive: true })
+                Keyboard.Focus(this);
+        }, DispatcherPriority.Input);
+    }
+
     IEnumerable<DrumGrid> Grids() => [DrumGrid, BeatRuler, VelocityGrid];
     void BuildNavigation()
     {
@@ -234,7 +254,7 @@ public partial class DrumEditorView : UserControl
         double horizontalBar=Scroller.ComputedHorizontalScrollBarVisibility==Visibility.Visible?SystemParameters.HorizontalScrollBarHeight:0;
         // Match the note viewport so the last label has the same scroll limit.
         LabelScroller.Margin=new Thickness(0,0,0,horizontalBar);
-        double step = zoomPercent==0 ? Math.Max(.01, Math.Max(0, Scroller.ActualWidth - verticalBar - 1) / (P.Length / 240d)) : 30*zoomPercent/100d;
+        double step = fittedStep ?? (zoomPercent==0 ? GetFullZoomStep(verticalBar) : 30*zoomPercent/100d);
         double autoRowHeight = Math.Clamp(Math.Max(0, Scroller.ActualHeight - horizontalBar - 1) / DrumGrid.Rows.Length, 32, 48);
         double rowHeight = expandedNotes ? expandedNoteRowHeight ?? autoRowHeight : autoRowHeight;
         if(expandedNotes)
@@ -331,7 +351,7 @@ public partial class DrumEditorView : UserControl
     void Play(RoutedEventArgs e)
     {
         if (IsPlaying || preparingAudio || preparedKit == null || audio?.Connected != true) return;
-        Safe(()=>{CommitBpm(BpmBox, e); audio.Publish(P); playheadTick=ClampPlayhead(playheadTick);stopPending=false;audio.Play(countInEnabled,playheadTick); requestedPlay = true; UpdateTransport();});
+        Safe(()=>{CommitBpm(BpmBox, e); audio.Publish(P); playheadTick=ClampPlayhead(playheadTick);stopPending=false;ResumePlaybackFollow();audio.Play(countInEnabled,playheadTick); requestedPlay = true; UpdateTransport();});
     }
     void Stop() { if(IsPlaying&&!requestedPlay)playheadTick=ClampPlayhead((int)(audio?.Tick??playheadTick));requestedPlay = false; stopPending=true;audio?.Stop(); foreach (var grid in Grids()) { grid.PlayTick = playheadTick; grid.Playing = false; grid.InvalidateVisual(); } UpdateTransport(); }
     void DivisionChanged(object sender, SelectionChangedEventArgs e) { if (!refreshing && Division.SelectedIndex >= 0) Change(p => p.GridDivision = GridTiming.Divisions[Division.SelectedIndex]); }
@@ -490,13 +510,17 @@ public partial class DrumEditorView : UserControl
             拍見出し：クリックで編集位置、ダブルクリックで小節選択
             Shift＋クリック：範囲選択　Ctrl＋クリック：小節の個別選択
             音符を右クリック：強さ・発音タイミング、マス内連打
+            Ctrl＋D：選択音符を複製　Ctrl＋Shift＋A：選択を解除
+            Ctrl＋Shift＋C/V：小節コピー／貼り付け
 
             再生
             Space：再生・停止　C：カウントイン　L：範囲ループ
+            A：再生位置を追従　J：現在の再生位置を表示
             R：曲の先頭　B/N：前／次の小節　Home/End：先頭／最後の小節
 
             表示・設定
             Z：音符画面の拡大・復元　＋/−：横ズーム　0：全体表示
+            Shift＋Z：選択範囲を表示幅に合わせる　Shift＋B/N：編集カーソルを小節移動
             P：プリセット　K：キット　F：フレーズ　F1：このヘルプ
             Esc：拡大表示を解除、またはドラッグ・選択を取り消す
 
@@ -509,12 +533,30 @@ public partial class DrumEditorView : UserControl
     bool TryEditorShortcut(KeyEventArgs e)
     {
         var modifiers = Keyboard.Modifiers;
+        Action? command = (modifiers, e.Key) switch
+        {
+            (ModifierKeys.Shift, Key.Z) => ZoomToSelection,
+            (ModifierKeys.Shift, Key.B) => () => MoveEditCursorByBar(-1),
+            (ModifierKeys.Shift, Key.N) => () => MoveEditCursorByBar(1),
+            (ModifierKeys.Control, Key.D) => DuplicateSelectedNotes,
+            (ModifierKeys.Control | ModifierKeys.Shift, Key.C) => CopyBars,
+            (ModifierKeys.Control | ModifierKeys.Shift, Key.V) => () => PasteBars(false),
+            (ModifierKeys.Control | ModifierKeys.Shift, Key.A) => ClearEditSelection,
+            _ => null
+        };
+        if (command != null)
+        {
+            if (!e.IsRepeat) Safe(command);
+            return true;
+        }
         bool shiftedPlus = modifiers == ModifierKeys.Shift && e.Key == Key.OemPlus;
         if((modifiers != ModifierKeys.None && !shiftedPlus) || Keyboard.FocusedElement is ComboBox)
             return false;
 
         Action? action = e.Key switch
         {
+            Key.A => TogglePlaybackFollow,
+            Key.J => RevealPlayhead,
             Key.I => () => SetEditTool(Controls.DrumGrid.EditTool.Input),
             Key.S => () => SetEditTool(Controls.DrumGrid.EditTool.RangeSelection),
             Key.D => () => SetEditTool(Controls.DrumGrid.EditTool.Delete),
@@ -538,7 +580,8 @@ public partial class DrumEditorView : UserControl
 
     void Keys(object sender, KeyEventArgs e)
     {
-        if (busy) return;
+        if (busy || Keyboard.FocusedElement is TextBox or ComboBox ||
+            e.OriginalSource is TextBox || e.Key == Key.ImeProcessed) return;
         if (e.Key == Key.Escape && expandedNotes) { SetExpandedNotes(false); e.Handled = true; return; }
         if (e.Key == Key.Escape) { DrumGrid.Cancel(); VelocityGrid.Cancel(); SetSelected(null); if(!IsPlaying)ResetRange();Refresh();return; }
         if(e.Key == Key.F1 && Keyboard.Modifiers == ModifierKeys.None)
@@ -547,7 +590,6 @@ public partial class DrumEditorView : UserControl
             e.Handled = true;
             return;
         }
-        if (e.OriginalSource is TextBox) return;
         if(TryEditorShortcut(e)) { e.Handled = true; return; }
         if(e.Key is Key.Left or Key.Right or Key.Up or Key.Down && Keyboard.FocusedElement is Slider or ComboBox)return;
         if(Keyboard.Modifiers == ModifierKeys.None && e.Key is Key.B or Key.N or Key.Home or Key.End)
@@ -643,6 +685,7 @@ public partial class DrumEditorView : UserControl
         audio.Publish(P);
         playheadTick = ClampPlayhead(rangeLoop ? (loopFirst - 1) * P.BeatsPerBar * 960 : 0);
         stopPending = false;
+        ResumePlaybackFollow();
         audio.Play(false, playheadTick);
         requestedPlay = true;
         UpdateTransport();
