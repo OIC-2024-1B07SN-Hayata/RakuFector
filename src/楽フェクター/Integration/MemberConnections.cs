@@ -5,7 +5,7 @@ public static class MemberConnections
 {
     public static void Configure(MainWindow window, CommonAudioInput audio)
     {
-        audio.ProcessOutput = window.ToneView.ProcessAudioOutput;
+        audio.ProcessOutput = window.ProcessLoopOutput;
         audio.ResetOutput = window.ToneView.ResetAudio;
         audio.AudioReceived += window.ToneView.ReceiveAudio;
         audio.AudioReceived += (samples, sampleRate, channels) =>
