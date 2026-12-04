@@ -17,6 +17,24 @@ namespace FXForge.Views;
 
 public partial class TonePage : UserControl, INotifyPropertyChanged
 {
+    public void ShowFootswitchPanel(
+        FootswitchPage footswitchPage,
+        bool showFootswitch)
+    {
+        if(!ToneLayout.Children.Contains(footswitchPage))
+        {
+            Grid.SetRow(footswitchPage, 2);
+            ToneLayout.Children.Add(footswitchPage);
+        }
+
+        EffectAdjustPanel.Visibility = showFootswitch
+            ? Visibility.Collapsed
+            : Visibility.Visible;
+
+        footswitchPage.Visibility = showFootswitch
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+    }
     private readonly ToneAudioEngine _engine = new();
     private readonly HashSet<EffectParameter> _watched = new();
 

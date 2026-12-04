@@ -23,11 +23,19 @@ public partial class FootswitchPage : UserControl, INotifyPropertyChanged
         "-- NONE --","SD-1 ON/OFF","AMP ON/OFF","RAT ON/OFF", "Delay ON/OFF", "Reverb ON/OFF", "Distortion ON/OFF",
         "Chorus ON/OFF", "Next Preset", "Previous Preset",
         "Preset 1", "Preset 2", "Preset 3", "Preset 4", "Preset 5", "Tuner"
-         
+
     ];
 
     public int[] PhysicalCounts { get; } = Enumerable.Range(1, 10).ToArray();
     public ObservableCollection<FootSwitchSetting> Switches { get; } = new();
+
+    private ObservableCollection<EffectItem>? _SignalEffects;
+
+    public ObservableCollection<EffectItem>? SignalEffects
+    {
+        get => _SignalEffects;
+        set { _SignalEffects = value; Notify(); }
+    }
 
     // The actual audio controls and page navigation remain owned by MainWindow.
     public Func<string, int, FootswitchActionResult>? ExecuteAction { get; set; }
@@ -56,6 +64,51 @@ public partial class FootswitchPage : UserControl, INotifyPropertyChanged
     }
 
     private string _statusText = "";
+
+
+    private static string? GetEffectAssignment(EffectItem effect)
+    {
+        return effect.SlotName switch
+        {
+            "DRIVE A" => "Distortion ON/OFF",
+            "DRIVE B" => "Drive B ON/OFF",
+            "AMP" => "AMP ON/OFF",
+            "DELAY" => "Delay ON/OFF",
+            _ => null
+        };
+    }
+
+    private void SwitchCard_DragOver(object sender, DragEventArgs e)
+    {
+        e.Effects = DragDropEffects.None;
+
+        if (e.Data.GetData(typeof(EffectItem)) is EffectItem effect &&
+            GetEffectAssignment(effect) != null)
+        {
+            e.Effects = DragDropEffects.Copy;
+        }
+
+        e.Handled = true;
+    }
+
+    private void SwitchCard_Drop(object sender, DragEventArgs e)
+    {
+        if (sender is Border { DataContext: FootSwitchSetting setting } &&
+            e.Data.GetData(typeof(EffectItem)) is EffectItem effect)
+        {
+            string? assignment = GetEffectAssignment(effect);
+            if (assignment != null)
+            {
+                setting.Assignment = assignment;
+                setting.Status = $"{effect.ShortName} READY";
+                RefreshStatus(
+                    $"SW-{setting.Number}: {effect.ShortName} ASSIGNED");
+            }
+        }
+
+        e.Handled = true;
+    }
+
     public string StatusText
     {
         get => _statusText;
@@ -72,6 +125,17 @@ public partial class FootswitchPage : UserControl, INotifyPropertyChanged
         Switches.Add(new FootSwitchSetting { Number = 3 });
         DataContext = this;
         RefreshStatus();
+    }
+
+    public void SetEmbeddedMode(bool embedded)
+    {
+        HeaderRow.Height = embedded
+            ? new GridLength(0)
+            : new GridLength(112);
+
+        FooterRow.Height = embedded
+            ? new GridLength(0)
+            : new GridLength(118);
     }
 
     private void RefreshStatus(string? message = null)
@@ -141,7 +205,7 @@ public partial class FootswitchPage : UserControl, INotifyPropertyChanged
             Key.F1 => 1,
             Key.F2 => 2,
             Key.F3 => 3,
-            
+
             _ => 0
         };
         if (number < 1 || number > Switches.Count) return false;
@@ -176,7 +240,7 @@ public partial class FootswitchPage : UserControl, INotifyPropertyChanged
             var configuration = JsonSerializer.Deserialize<FootSwitchSettingsFile>(File.ReadAllText(dialog.FileName),
                 new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
             if (configuration is null) throw new InvalidDataException("設定ファイルが空です。");
-            PhysicalCount = 3; 
+            PhysicalCount = 3;
             Switches.Clear();
             foreach (var loaded in (configuration.Switches ?? new()).Take(PhysicalCount))
             {
