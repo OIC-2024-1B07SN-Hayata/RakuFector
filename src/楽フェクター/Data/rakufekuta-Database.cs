@@ -14,7 +14,11 @@ public sealed record PresetListItem(
 
 public sealed record SavedTone(
     ToneSettings Settings,
-    bool OutputEnabled);
+    bool OutputEnabled)
+{
+    // nullは割り当て設定が未保存の旧プリセット。
+    public PresetFootswitchSettings? Footswitch { get; init; }
+}
 
 public sealed class RakufekutaDatabase
 {
@@ -47,18 +51,15 @@ public sealed class RakufekutaDatabase
                 ORDER BY PRESET_ID;
                 """;
 
-            using var reader =
-                command.ExecuteReader();
+            using var reader = command.ExecuteReader();
 
-            var items =
-                new List<PresetListItem>();
+            var items = new List<PresetListItem>();
 
             while (reader.Read())
             {
-                items.Add(
-                    new PresetListItem(
-                        reader.GetInt64(0),
-                        reader.GetString(1)));
+                items.Add(new PresetListItem(
+                    reader.GetInt64(0),
+                    reader.GetString(1)));
             }
 
             return (IReadOnlyList<PresetListItem>)items;
@@ -68,6 +69,8 @@ public sealed class RakufekutaDatabase
         string name,
         SavedTone tone)
     {
+        ArgumentNullException.ThrowIfNull(tone);
+
         name = (name ?? "").Trim();
 
         if (name.Length is < 1 or > 80)
@@ -76,13 +79,17 @@ public sealed class RakufekutaDatabase
                 "プリセット名は1～80文字で入力してください。");
         }
 
+        tone = tone with
+        {
+            Footswitch = tone.Footswitch?.Snapshot()
+        };
+
         Validate(tone);
 
         return Run(() =>
         {
             using var connection = Open();
-            using var transaction =
-                connection.BeginTransaction();
+            using var transaction = connection.BeginTransaction();
 
             using (var command = Command(
                 connection,
@@ -90,7 +97,7 @@ public sealed class RakufekutaDatabase
                 """
                 SELECT COUNT(*)
                 FROM preset
-                WHERE PRESET_NAME = $name;
+                WHERE PRESET_NAME=$name;
                 """,
                 ("$name", name)))
             {
@@ -103,8 +110,7 @@ public sealed class RakufekutaDatabase
                 }
             }
 
-            var settings =
-                tone.Settings;
+            var settings = tone.Settings;
 
             Execute(
                 connection,
@@ -116,7 +122,7 @@ public sealed class RakufekutaDatabase
                     OUTPUT_ENABLED,
                     REVERSE_DRIVES
                 )
-                VALUES ($name, $level, $enabled, $reverse);
+                VALUES ($name,$level,$enabled,$reverse);
                 """,
                 ("$name", name),
                 ("$level", settings.OutputLevel * 100),
@@ -135,33 +141,24 @@ public sealed class RakufekutaDatabase
             }
 
             InsertDrive(
-                connection,
-                transaction,
-                id,
-                "A",
-                settings.A);
+                connection, transaction, id, "A", settings.A);
 
             InsertDrive(
-                connection,
-                transaction,
-                id,
-                "B",
-                settings.B);
+                connection, transaction, id, "B", settings.B);
 
-            var amp =
-                settings.Amp;
+            var amp = settings.Amp;
 
             Execute(
                 connection,
                 transaction,
                 """
                 INSERT INTO amp (
-                    PRESET_ID, GAIN, BASS, MIDDLE,
-                    HIGH, TREBLE, LEVEL, SWITCH
+                    PRESET_ID,GAIN,BASS,MIDDLE,
+                    HIGH,TREBLE,LEVEL,SWITCH
                 )
                 VALUES (
-                    $id, $gain, $bass, $middle,
-                    $high, $treble, $level, $enabled
+                    $id,$gain,$bass,$middle,
+                    $high,$treble,$level,$enabled
                 );
                 """,
                 ("$id", id),
@@ -174,10 +171,10 @@ public sealed class RakufekutaDatabase
                 ("$enabled", amp.Enabled ? 1 : 0));
 
             SaveDelay(
-                connection,
-                transaction,
-                id,
-                settings.Delay);
+                connection, transaction, id, settings.Delay);
+
+            SaveFootswitch(
+                connection, transaction, id, tone.Footswitch);
 
             transaction.Commit();
 
@@ -185,37 +182,38 @@ public sealed class RakufekutaDatabase
         });
     }
 
-    /// <summary>
-    /// プリセットIDと名前を維持して更新する。
-    /// 全処理が成功した場合だけコミットする。
-    /// </summary>
     public Task UpdateAsync(
         long id,
         SavedTone tone)
     {
+        ArgumentNullException.ThrowIfNull(tone);
+
         if (id <= 0)
             throw new ArgumentOutOfRangeException(nameof(id));
+
+        tone = tone with
+        {
+            Footswitch = tone.Footswitch?.Snapshot()
+        };
 
         Validate(tone);
 
         return Run(() =>
         {
             using var connection = Open();
-            using var transaction =
-                connection.BeginTransaction();
+            using var transaction = connection.BeginTransaction();
 
-            var settings =
-                tone.Settings;
+            var settings = tone.Settings;
 
             using (var command = Command(
                 connection,
                 transaction,
                 """
                 UPDATE preset
-                SET OUTPUT_LEVEL = $level,
-                    OUTPUT_ENABLED = $enabled,
-                    REVERSE_DRIVES = $reverse
-                WHERE PRESET_ID = $id;
+                SET OUTPUT_LEVEL=$level,
+                    OUTPUT_ENABLED=$enabled,
+                    REVERSE_DRIVES=$reverse
+                WHERE PRESET_ID=$id;
                 """,
                 ("$id", id),
                 ("$level", settings.OutputLevel * 100),
@@ -229,36 +227,39 @@ public sealed class RakufekutaDatabase
                 }
             }
 
-            UpdateDrive(
-                connection,
-                transaction,
-                id,
-                "A",
-                settings.A);
+            // 歪み分類変更時に旧エフェクト行を削除できるよう、
+            // 同じプリセットのフット参照を先に外す。
+            // 後続が失敗した場合は元に戻る。
+            if (tone.Footswitch is not null)
+            {
+                Execute(
+                    connection,
+                    transaction,
+                    "DELETE FROM foot_switch WHERE PRESET_ID=$id;",
+                    ("$id", id));
+            }
 
             UpdateDrive(
-                connection,
-                transaction,
-                id,
-                "B",
-                settings.B);
+                connection, transaction, id, "A", settings.A);
 
-            var amp =
-                settings.Amp;
+            UpdateDrive(
+                connection, transaction, id, "B", settings.B);
+
+            var amp = settings.Amp;
 
             using (var command = Command(
                 connection,
                 transaction,
                 """
                 UPDATE amp
-                SET GAIN = $gain,
-                    BASS = $bass,
-                    MIDDLE = $middle,
-                    HIGH = $high,
-                    TREBLE = $treble,
-                    LEVEL = $level,
-                    SWITCH = $enabled
-                WHERE PRESET_ID = $id;
+                SET GAIN=$gain,
+                    BASS=$bass,
+                    MIDDLE=$middle,
+                    HIGH=$high,
+                    TREBLE=$treble,
+                    LEVEL=$level,
+                    SWITCH=$enabled
+                WHERE PRESET_ID=$id;
                 """,
                 ("$id", id),
                 ("$gain", amp.Gain * 100),
@@ -277,10 +278,10 @@ public sealed class RakufekutaDatabase
             }
 
             SaveDelay(
-                connection,
-                transaction,
-                id,
-                settings.Delay);
+                connection, transaction, id, settings.Delay);
+
+            SaveFootswitch(
+                connection, transaction, id, tone.Footswitch);
 
             transaction.Commit();
 
@@ -292,8 +293,7 @@ public sealed class RakufekutaDatabase
         Run(() =>
         {
             using var connection = Open();
-            using var transaction =
-                connection.BeginTransaction();
+            using var transaction = connection.BeginTransaction();
 
             double output;
             bool outputEnabled;
@@ -303,12 +303,9 @@ public sealed class RakufekutaDatabase
                 connection,
                 transaction,
                 """
-                SELECT
-                    OUTPUT_LEVEL,
-                    OUTPUT_ENABLED,
-                    REVERSE_DRIVES
+                SELECT OUTPUT_LEVEL,OUTPUT_ENABLED,REVERSE_DRIVES
                 FROM preset
-                WHERE PRESET_ID = $id;
+                WHERE PRESET_ID=$id;
                 """,
                 ("$id", id)))
             using (var reader = command.ExecuteReader())
@@ -319,14 +316,9 @@ public sealed class RakufekutaDatabase
                         "選択したプリセットが見つかりません。");
                 }
 
-                output =
-                    ReadValue(reader, 0);
-
-                outputEnabled =
-                    ReadFlag(reader, 1);
-
-                reverse =
-                    ReadFlag(reader, 2);
+                output = ReadValue(reader, 0);
+                outputEnabled = ReadFlag(reader, 1);
+                reverse = ReadFlag(reader, 2);
             }
 
             var drives =
@@ -336,28 +328,23 @@ public sealed class RakufekutaDatabase
                 connection,
                 transaction,
                 """
-                SELECT
-                    SLOT, TYPE, GAIN, TONE, LEVEL, SWITCH, 0
+                SELECT SLOT,TYPE,GAIN,TONE,LEVEL,SWITCH,0
                 FROM overdrive
-                WHERE PRESET_ID = $id
+                WHERE PRESET_ID=$id
 
                 UNION ALL
 
-                SELECT
-                    SLOT, TYPE, GAIN, TONE, LEVEL, SWITCH, 1
+                SELECT SLOT,TYPE,GAIN,TONE,LEVEL,SWITCH,1
                 FROM distortion
-                WHERE PRESET_ID = $id;
+                WHERE PRESET_ID=$id;
                 """,
                 ("$id", id)))
             using (var reader = command.ExecuteReader())
             {
                 while (reader.Read())
                 {
-                    string slot =
-                        reader.GetString(0);
-
-                    long type =
-                        reader.GetInt64(1);
+                    string slot = reader.GetString(0);
+                    long type = reader.GetInt64(1);
 
                     DriveKind kind =
                         (reader.GetInt64(6), type) switch
@@ -401,11 +388,9 @@ public sealed class RakufekutaDatabase
                 connection,
                 transaction,
                 """
-                SELECT
-                    SWITCH, GAIN, BASS, MIDDLE,
-                    TREBLE, LEVEL, HIGH
+                SELECT SWITCH,GAIN,BASS,MIDDLE,TREBLE,LEVEL,HIGH
                 FROM amp
-                WHERE PRESET_ID = $id;
+                WHERE PRESET_ID=$id;
                 """,
                 ("$id", id)))
             using (var reader = command.ExecuteReader())
@@ -443,11 +428,13 @@ public sealed class RakufekutaDatabase
                     output)
                 {
                     Delay = LoadDelay(
-                        connection,
-                        transaction,
-                        id)
+                        connection, transaction, id)
                 },
-                outputEnabled);
+                outputEnabled)
+            {
+                Footswitch = LoadFootswitch(
+                    connection, transaction, id)
+            };
 
             Validate(result);
 
@@ -456,8 +443,7 @@ public sealed class RakufekutaDatabase
             return result;
         });
 
-    private static async Task<T> Run<T>(
-        Func<T> action)
+    private static async Task<T> Run<T>(Func<T> action)
     {
         await Gate.WaitAsync().ConfigureAwait(false);
 
@@ -476,7 +462,7 @@ public sealed class RakufekutaDatabase
         Directory.CreateDirectory(
             Path.GetDirectoryName(DatabasePath)!);
 
-        var builder =
+        var connection = new SqliteConnection(
             new SqliteConnectionStringBuilder
             {
                 DataSource = DatabasePath,
@@ -484,16 +470,13 @@ public sealed class RakufekutaDatabase
                 ForeignKeys = true,
                 Pooling = false,
                 DefaultTimeout = 5
-            };
-
-        var connection =
-            new SqliteConnection(builder.ToString());
+            }.ToString());
 
         try
         {
             connection.Open();
 
-            BackupBeforeTempo(connection);
+            BackupBeforeMigration(connection);
 
             using var transaction =
                 connection.BeginTransaction();
@@ -523,8 +506,13 @@ public sealed class RakufekutaDatabase
                 Execute(
                     connection,
                     transaction,
-                    $"PRAGMA application_id = {ApplicationId};" +
-                    "PRAGMA user_version = 5;");
+                    FootswitchConstraintsSql);
+
+                Execute(
+                    connection,
+                    transaction,
+                    $"PRAGMA application_id={ApplicationId};" +
+                    "PRAGMA user_version=6;");
             }
             else
             {
@@ -550,7 +538,7 @@ public sealed class RakufekutaDatabase
                 }
 
                 if (appId != ApplicationId ||
-                    version is not (2 or 3 or 4 or 5))
+                    version is not (2 or 3 or 4 or 5 or 6))
                 {
                     throw new InvalidDataException(
                         "既存DBは今回の保存形式と異なります。\n" +
@@ -563,12 +551,13 @@ public sealed class RakufekutaDatabase
                     Execute(
                         connection,
                         transaction,
-                        "ALTER TABLE delay ADD COLUMN MODE INTEGER NOT NULL DEFAULT 0 CHECK(MODE IN (0,1,2));");
+                        "ALTER TABLE delay ADD COLUMN MODE INTEGER " +
+                        "NOT NULL DEFAULT 0 CHECK(MODE IN (0,1,2));");
 
                     Execute(
                         connection,
                         transaction,
-                        "PRAGMA user_version = 3;");
+                        "PRAGMA user_version=3;");
                 }
 
                 if (version is 2 or 3)
@@ -576,17 +565,19 @@ public sealed class RakufekutaDatabase
                     Execute(
                         connection,
                         transaction,
-                        "ALTER TABLE delay ADD COLUMN BPM INTEGER NOT NULL DEFAULT 120 CHECK(BPM BETWEEN 30 AND 300);");
+                        "ALTER TABLE delay ADD COLUMN BPM INTEGER " +
+                        "NOT NULL DEFAULT 120 CHECK(BPM BETWEEN 30 AND 300);");
 
                     Execute(
                         connection,
                         transaction,
-                        "ALTER TABLE delay ADD COLUMN NOTE INTEGER NOT NULL DEFAULT 0 CHECK(NOTE BETWEEN 0 AND 6);");
+                        "ALTER TABLE delay ADD COLUMN NOTE INTEGER " +
+                        "NOT NULL DEFAULT 0 CHECK(NOTE BETWEEN 0 AND 6);");
 
                     Execute(
                         connection,
                         transaction,
-                        "PRAGMA user_version = 4;");
+                        "PRAGMA user_version=4;");
                 }
 
                 if (version is 2 or 3 or 4)
@@ -594,12 +585,44 @@ public sealed class RakufekutaDatabase
                     Execute(
                         connection,
                         transaction,
-                        "ALTER TABLE delay ADD COLUMN WET_LEVEL REAL NOT NULL DEFAULT 100 CHECK(WET_LEVEL BETWEEN 0 AND 100);");
+                        "ALTER TABLE delay ADD COLUMN WET_LEVEL REAL " +
+                        "NOT NULL DEFAULT 100 " +
+                        "CHECK(WET_LEVEL BETWEEN 0 AND 100);");
 
                     Execute(
                         connection,
                         transaction,
-                        "PRAGMA user_version = 5;");
+                        "PRAGMA user_version=5;");
+                }
+
+                if (version is 2 or 3 or 4 or 5)
+                {
+                    Execute(
+                        connection,
+                        transaction,
+                        """
+                        ALTER TABLE foot_switch
+                        ADD COLUMN SWITCH_NUMBER INTEGER
+                            CHECK(SWITCH_NUMBER BETWEEN 1 AND 10);
+
+                        ALTER TABLE foot_switch
+                        ADD COLUMN ASSIGNMENT TEXT
+                            CHECK(length(ASSIGNMENT) BETWEEN 1 AND 80);
+
+                        ALTER TABLE foot_switch
+                        ADD COLUMN PHYSICAL_COUNT INTEGER
+                            CHECK(PHYSICAL_COUNT BETWEEN 1 AND 10);
+                        """);
+
+                    Execute(
+                        connection,
+                        transaction,
+                        FootswitchConstraintsSql);
+
+                    Execute(
+                        connection,
+                        transaction,
+                        "PRAGMA user_version=6;");
                 }
             }
 
@@ -637,15 +660,14 @@ public sealed class RakufekutaDatabase
         string slot,
         DriveSettings drive)
     {
-        var mapping =
-            DriveMapping(drive.Kind);
+        var mapping = DriveMapping(drive.Kind);
 
         Execute(
             connection,
             transaction,
             $"INSERT INTO {mapping.Table} " +
-            "(PRESET_ID, SLOT, TYPE, GAIN, TONE, LEVEL, SWITCH) " +
-            "VALUES ($id, $slot, $type, $gain, $tone, $level, $enabled);",
+            "(PRESET_ID,SLOT,TYPE,GAIN,TONE,LEVEL,SWITCH) " +
+            "VALUES ($id,$slot,$type,$gain,$tone,$level,$enabled);",
             ("$id", id),
             ("$slot", slot),
             ("$type", mapping.Type),
@@ -670,13 +692,13 @@ public sealed class RakufekutaDatabase
             """
             SELECT 'overdrive'
             FROM overdrive
-            WHERE PRESET_ID = $id AND SLOT = $slot
+            WHERE PRESET_ID=$id AND SLOT=$slot
 
             UNION ALL
 
             SELECT 'distortion'
             FROM distortion
-            WHERE PRESET_ID = $id AND SLOT = $slot;
+            WHERE PRESET_ID=$id AND SLOT=$slot;
             """,
             ("$id", id),
             ("$slot", slot)))
@@ -692,18 +714,15 @@ public sealed class RakufekutaDatabase
             }
         }
 
-        var mapping =
-            DriveMapping(drive.Kind);
+        var mapping = DriveMapping(drive.Kind);
 
         if (oldTable != mapping.Table)
         {
-            // ODとDSをまたぐ変更だけ保存先テーブルを移す。
-            // 外部キー制約に違反した場合は全体をロールバックする。
             Execute(
                 connection,
                 transaction,
                 $"DELETE FROM {oldTable} " +
-                "WHERE PRESET_ID = $id AND SLOT = $slot;",
+                "WHERE PRESET_ID=$id AND SLOT=$slot;",
                 ("$id", id),
                 ("$slot", slot));
 
@@ -717,14 +736,13 @@ public sealed class RakufekutaDatabase
             return;
         }
 
-        // 同じ分類なら行IDを維持して更新する。
         Execute(
             connection,
             transaction,
             $"UPDATE {mapping.Table} " +
-            "SET TYPE = $type, GAIN = $gain, TONE = $tone, " +
-            "LEVEL = $level, SWITCH = $enabled " +
-            "WHERE PRESET_ID = $id AND SLOT = $slot;",
+            "SET TYPE=$type,GAIN=$gain,TONE=$tone," +
+            "LEVEL=$level,SWITCH=$enabled " +
+            "WHERE PRESET_ID=$id AND SLOT=$slot;",
             ("$id", id),
             ("$slot", slot),
             ("$type", mapping.Type),
@@ -740,8 +758,7 @@ public sealed class RakufekutaDatabase
         string sql,
         params (string Name, object Value)[] values)
     {
-        var command =
-            connection.CreateCommand();
+        var command = connection.CreateCommand();
 
         command.Transaction = transaction;
         command.CommandText = sql;
@@ -775,8 +792,7 @@ public sealed class RakufekutaDatabase
         SqliteDataReader reader,
         int ordinal)
     {
-        double value =
-            reader.GetDouble(ordinal) / 100;
+        double value = reader.GetDouble(ordinal) / 100;
 
         CheckUnit(value);
 
@@ -797,14 +813,14 @@ public sealed class RakufekutaDatabase
         };
     }
 
-    public static void Validate(
-        SavedTone tone)
+    public static void Validate(SavedTone tone)
     {
         ArgumentNullException.ThrowIfNull(tone);
         ArgumentNullException.ThrowIfNull(tone.Settings);
 
-        var settings =
-            tone.Settings;
+        _ = tone.Footswitch?.Snapshot();
+
+        var settings = tone.Settings;
 
         foreach (var drive in new[]
         {
@@ -825,11 +841,9 @@ public sealed class RakufekutaDatabase
             CheckUnit(drive.Level);
         }
 
-        ArgumentNullException.ThrowIfNull(
-            settings.Amp);
+        ArgumentNullException.ThrowIfNull(settings.Amp);
 
-        var delay =
-            settings.Delay;
+        var delay = settings.Delay;
 
         ArgumentNullException.ThrowIfNull(delay);
 
@@ -855,15 +869,13 @@ public sealed class RakufekutaDatabase
         CheckUnit(delay.Mix);
         CheckUnit(delay.WetLevel);
 
-        if (delay.Feedback >
-            DelaySettings.MaximumFeedback)
+        if (delay.Feedback > DelaySettings.MaximumFeedback)
         {
             throw new InvalidDataException(
                 "DelayのFeedbackは95％以下にしてください。");
         }
 
-        var amp =
-            settings.Amp;
+        var amp = settings.Amp;
 
         foreach (double value in new[]
         {
@@ -880,14 +892,13 @@ public sealed class RakufekutaDatabase
         }
     }
 
-    private void BackupBeforeTempo(
+    private void BackupBeforeMigration(
         SqliteConnection connection)
     {
         long appId;
         long version;
 
-        using (var command =
-               connection.CreateCommand())
+        using (var command = connection.CreateCommand())
         {
             command.CommandText =
                 "PRAGMA application_id;";
@@ -903,27 +914,26 @@ public sealed class RakufekutaDatabase
         }
 
         if (appId != ApplicationId ||
-            version is not (2 or 3 or 4))
+            version is not (2 or 3 or 4 or 5))
         {
             return;
         }
 
         string backupPath =
             DatabasePath +
-            $".before-tempo-v{version}-" +
+            $".before-footswitch-v{version}-" +
             DateTime.UtcNow.ToString("yyyyMMdd-HHmmss") +
             "-" +
             Guid.NewGuid().ToString("N") +
             ".db";
 
-        using var backup =
-            new SqliteConnection(
-                new SqliteConnectionStringBuilder
-                {
-                    DataSource = backupPath,
-                    Mode = SqliteOpenMode.ReadWriteCreate,
-                    Pooling = false
-                }.ToString());
+        using var backup = new SqliteConnection(
+            new SqliteConnectionStringBuilder
+            {
+                DataSource = backupPath,
+                Mode = SqliteOpenMode.ReadWriteCreate,
+                Pooling = false
+            }.ToString());
 
         backup.Open();
 
@@ -955,13 +965,14 @@ public sealed class RakufekutaDatabase
         }
 
         string sql = count == 0
-            ? "INSERT INTO delay (PRESET_ID, MODE, TIME, FEEDBACK, LEVEL, SWITCH, BPM, NOTE, WET_LEVEL) " +
+            ? "INSERT INTO delay " +
+              "(PRESET_ID,MODE,TIME,FEEDBACK,LEVEL,SWITCH,BPM,NOTE,WET_LEVEL) " +
               "VALUES ($id,$mode,$time,$feedback,$mix,$enabled,$bpm,$note,$wet);"
-            : "UPDATE delay SET MODE=$mode, TIME=$time, FEEDBACK=$feedback, " +
-              "LEVEL=$mix, SWITCH=$enabled, BPM=$bpm, NOTE=$note, WET_LEVEL=$wet WHERE PRESET_ID=$id;";
+            : "UPDATE delay SET MODE=$mode,TIME=$time," +
+              "FEEDBACK=$feedback,LEVEL=$mix,SWITCH=$enabled," +
+              "BPM=$bpm,NOTE=$note,WET_LEVEL=$wet " +
+              "WHERE PRESET_ID=$id;";
 
-        // 既存LEVEL列はMixとして維持。
-        // 追加したWET_LEVEL列に反復音の音量を保存する。
         Execute(
             connection,
             transaction,
@@ -985,11 +996,14 @@ public sealed class RakufekutaDatabase
         using var command = Command(
             connection,
             transaction,
-            "SELECT SWITCH,MODE,TIME,FEEDBACK,LEVEL,BPM,NOTE,WET_LEVEL FROM delay WHERE PRESET_ID=$id;",
+            """
+            SELECT SWITCH,MODE,TIME,FEEDBACK,LEVEL,BPM,NOTE,WET_LEVEL
+            FROM delay
+            WHERE PRESET_ID=$id;
+            """,
             ("$id", id));
 
-        using var reader =
-            command.ExecuteReader();
+        using var reader = command.ExecuteReader();
 
         if (!reader.Read())
             return DelaySettings.Default;
@@ -997,24 +1011,13 @@ public sealed class RakufekutaDatabase
         var value = new DelaySettings(
             ReadFlag(reader, 0),
             (DelayMode)reader.GetInt32(1),
-            reader.IsDBNull(2)
-                ? 400
-                : reader.GetDouble(2),
-            reader.IsDBNull(3)
-                ? .35
-                : ReadValue(reader, 3),
-            reader.IsDBNull(4)
-                ? .25
-                : ReadValue(reader, 4))
+            reader.IsDBNull(2) ? 400 : reader.GetDouble(2),
+            reader.IsDBNull(3) ? .35 : ReadValue(reader, 3),
+            reader.IsDBNull(4) ? .25 : ReadValue(reader, 4))
         {
-            TempoBpm =
-                reader.GetInt32(5),
-
-            Note =
-                (DelayNote)reader.GetInt32(6),
-
-            WetLevel =
-                ReadValue(reader, 7)
+            TempoBpm = reader.GetInt32(5),
+            Note = (DelayNote)reader.GetInt32(6),
+            WetLevel = ReadValue(reader, 7)
         };
 
         if (reader.Read())
@@ -1026,8 +1029,155 @@ public sealed class RakufekutaDatabase
         return value;
     }
 
-    private static void CheckUnit(
-        double value)
+    private static void SaveFootswitch(
+        SqliteConnection connection,
+        SqliteTransaction transaction,
+        long id,
+        PresetFootswitchSettings? settings)
+    {
+        if (settings is null)
+            return;
+
+        var value = settings.Snapshot();
+
+        Execute(
+            connection,
+            transaction,
+            "DELETE FROM foot_switch WHERE PRESET_ID=$id;",
+            ("$id", id));
+
+        object Reference(
+            string table,
+            string key,
+            string? slot = null)
+        {
+            using var command = Command(
+                connection,
+                transaction,
+                $"SELECT {key} FROM {table} WHERE PRESET_ID=$id" +
+                (slot is null ? ";" : " AND SLOT=$slot;"),
+                ("$id", id));
+
+            if (slot is not null)
+                command.Parameters.AddWithValue("$slot", slot);
+
+            return command.ExecuteScalar() ?? DBNull.Value;
+        }
+
+        foreach (var item in value.Switches)
+        {
+            object od = DBNull.Value;
+            object ds = DBNull.Value;
+            object amp = DBNull.Value;
+            object delay = DBNull.Value;
+
+            string? slot = item.Assignment switch
+            {
+                "SD-1 ON/OFF" or "Distortion ON/OFF" => "A",
+                "RAT ON/OFF" => "B",
+                _ => null
+            };
+
+            if (slot is not null)
+            {
+                od = Reference("overdrive", "OD_ID", slot);
+                ds = Reference("distortion", "DS_ID", slot);
+            }
+
+            if (item.Assignment == "AMP ON/OFF")
+                amp = Reference("amp", "AMP_ID");
+
+            if (item.Assignment == "Delay ON/OFF")
+                delay = Reference("delay", "DELAY_ID");
+
+            Execute(
+                connection,
+                transaction,
+                """
+                INSERT INTO foot_switch (
+                    PRESET_ID,SWITCH_NUMBER,ASSIGNMENT,PHYSICAL_COUNT,
+                    OD_ID,DS_ID,AMP_ID,DELY_ID
+                )
+                VALUES (
+                    $id,$number,$assignment,$count,
+                    $od,$ds,$amp,$delay
+                );
+                """,
+                ("$id", id),
+                ("$number", item.Number),
+                ("$assignment", item.Assignment),
+                ("$count", value.PhysicalCount),
+                ("$od", od),
+                ("$ds", ds),
+                ("$amp", amp),
+                ("$delay", delay));
+        }
+    }
+
+    private static PresetFootswitchSettings? LoadFootswitch(
+        SqliteConnection connection,
+        SqliteTransaction transaction,
+        long id)
+    {
+        using var command = Command(
+            connection,
+            transaction,
+            """
+            SELECT SWITCH_NUMBER,ASSIGNMENT,PHYSICAL_COUNT
+            FROM foot_switch
+            WHERE PRESET_ID=$id
+            ORDER BY SWITCH_NUMBER;
+            """,
+            ("$id", id));
+
+        using var reader = command.ExecuteReader();
+
+        var items =
+            new List<PresetFootswitchAssignment>();
+
+        int? count = null;
+
+        while (reader.Read())
+        {
+            // 移行前の既存行は保存情報として解釈しない。
+            if (reader.IsDBNull(0) &&
+                reader.IsDBNull(1) &&
+                reader.IsDBNull(2))
+            {
+                continue;
+            }
+
+            if (reader.IsDBNull(0) ||
+                reader.IsDBNull(1) ||
+                reader.IsDBNull(2))
+            {
+                throw new InvalidDataException(
+                    "フットスイッチの保存項目が不足しています。");
+            }
+
+            int physical = reader.GetInt32(2);
+
+            if (count is not null && count != physical)
+            {
+                throw new InvalidDataException(
+                    "フットスイッチの機器数が一致していません。");
+            }
+
+            count = physical;
+
+            items.Add(new PresetFootswitchAssignment(
+                reader.GetInt32(0),
+                reader.GetString(1)));
+        }
+
+        return count is null
+            ? null
+            : new PresetFootswitchSettings(
+                count.Value,
+                items).Snapshot();
+    }
+
+    private static void CheckUnit(double value)
     {
         if (!double.IsFinite(value) ||
             value < 0 ||
@@ -1037,6 +1187,48 @@ public sealed class RakufekutaDatabase
                 "設定値が0～100の範囲外です。");
         }
     }
+
+    private const string FootswitchConstraintsSql = """
+        CREATE UNIQUE INDEX ux_foot_switch_preset_number
+            ON foot_switch(PRESET_ID,SWITCH_NUMBER)
+            WHERE SWITCH_NUMBER IS NOT NULL;
+
+        CREATE TRIGGER foot_switch_assignment_insert
+        BEFORE INSERT ON foot_switch
+        WHEN (
+            NEW.SWITCH_NUMBER IS NOT NULL
+            OR NEW.ASSIGNMENT IS NOT NULL
+            OR NEW.PHYSICAL_COUNT IS NOT NULL
+        )
+        AND (
+            NEW.PRESET_ID IS NULL
+            OR NEW.SWITCH_NUMBER IS NULL
+            OR NEW.ASSIGNMENT IS NULL
+            OR NEW.PHYSICAL_COUNT IS NULL
+            OR NEW.SWITCH_NUMBER > NEW.PHYSICAL_COUNT
+        )
+        BEGIN
+            SELECT RAISE(ABORT,'Invalid footswitch assignment');
+        END;
+
+        CREATE TRIGGER foot_switch_assignment_update
+        BEFORE UPDATE ON foot_switch
+        WHEN (
+            NEW.SWITCH_NUMBER IS NOT NULL
+            OR NEW.ASSIGNMENT IS NOT NULL
+            OR NEW.PHYSICAL_COUNT IS NOT NULL
+        )
+        AND (
+            NEW.PRESET_ID IS NULL
+            OR NEW.SWITCH_NUMBER IS NULL
+            OR NEW.ASSIGNMENT IS NULL
+            OR NEW.PHYSICAL_COUNT IS NULL
+            OR NEW.SWITCH_NUMBER > NEW.PHYSICAL_COUNT
+        )
+        BEGIN
+            SELECT RAISE(ABORT,'Invalid footswitch assignment');
+        END;
+        """;
 
     private const string SchemaSql = """
         CREATE TABLE preset (
@@ -1114,12 +1306,18 @@ public sealed class RakufekutaDatabase
             DELY_ID INTEGER REFERENCES delay(DELAY_ID),
             OD_ID INTEGER REFERENCES overdrive(OD_ID),
             DS_ID INTEGER REFERENCES distortion(DS_ID),
-            AMP_ID INTEGER REFERENCES amp(AMP_ID)
+            AMP_ID INTEGER REFERENCES amp(AMP_ID),
+            SWITCH_NUMBER INTEGER
+                CHECK(SWITCH_NUMBER BETWEEN 1 AND 10),
+            ASSIGNMENT TEXT
+                CHECK(length(ASSIGNMENT) BETWEEN 1 AND 80),
+            PHYSICAL_COUNT INTEGER
+                CHECK(PHYSICAL_COUNT BETWEEN 1 AND 10)
         );
 
         CREATE TRIGGER od_slot_insert
         BEFORE INSERT ON overdrive
-        WHEN EXISTS(
+        WHEN EXISTS (
             SELECT 1 FROM distortion
             WHERE PRESET_ID=NEW.PRESET_ID AND SLOT=NEW.SLOT
         )
@@ -1129,7 +1327,7 @@ public sealed class RakufekutaDatabase
 
         CREATE TRIGGER ds_slot_insert
         BEFORE INSERT ON distortion
-        WHEN EXISTS(
+        WHEN EXISTS (
             SELECT 1 FROM overdrive
             WHERE PRESET_ID=NEW.PRESET_ID AND SLOT=NEW.SLOT
         )
@@ -1139,7 +1337,7 @@ public sealed class RakufekutaDatabase
 
         CREATE TRIGGER od_slot_update
         BEFORE UPDATE OF PRESET_ID,SLOT ON overdrive
-        WHEN EXISTS(
+        WHEN EXISTS (
             SELECT 1 FROM distortion
             WHERE PRESET_ID=NEW.PRESET_ID AND SLOT=NEW.SLOT
         )
@@ -1149,7 +1347,7 @@ public sealed class RakufekutaDatabase
 
         CREATE TRIGGER ds_slot_update
         BEFORE UPDATE OF PRESET_ID,SLOT ON distortion
-        WHEN EXISTS(
+        WHEN EXISTS (
             SELECT 1 FROM overdrive
             WHERE PRESET_ID=NEW.PRESET_ID AND SLOT=NEW.SLOT
         )

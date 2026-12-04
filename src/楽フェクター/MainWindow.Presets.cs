@@ -12,8 +12,8 @@ public partial class MainWindow
 {
     private readonly RakufekutaDatabase _presetDatabase = new();
 
-    // 読込・保存に成功したプリセットだけを更新対象にする。
     private PresetListItem? _loadedPreset;
+    private Button? _deletePresetButton;
 
     private bool _presetBusy;
     private bool _updatingPresetList;
@@ -21,21 +21,19 @@ public partial class MainWindow
     private bool _presetWindowClosed;
     private bool _reopeningPresetList;
 
-    private void PresetShell_Loaded(
-        object sender,
-        RoutedEventArgs e)
+    private bool PresetOperationUnavailable =>
+        _presetBusy ||
+        _checkingClose ||
+        _presetWindowClosed;
+
+    private void PresetShell_Loaded(object sender, RoutedEventArgs e)
     {
         if (_presetEventsAttached)
-        {
             return;
-        }
 
         _presetEventsAttached = true;
 
-        Closed += (_, _) =>
-        {
-            _presetWindowClosed = true;
-        };
+        Closed += (_, _) => _presetWindowClosed = true;
 
         var menu = new ContextMenu();
 
@@ -45,13 +43,28 @@ public partial class MainWindow
         };
 
         saveAs.Click += async (_, _) =>
-        {
-            await SavePresetAsync(forceNew: true);
-        };
+            await SavePresetAsync(true);
 
         menu.Items.Add(saveAs);
-
         SavePresetButton.ContextMenu = menu;
+
+        // 削除 → 保存 → プリセット一覧の順に配置する。
+        if (SavePresetButton.Parent is Panel panel)
+        {
+            _deletePresetButton = new Button
+            {
+                Content = "削除",
+                MinWidth = 64,
+                Margin = new Thickness(0, 0, 10, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+
+            _deletePresetButton.Click += DeletePreset_Click;
+
+            int index = panel.Children.IndexOf(SavePresetButton);
+
+            panel.Children.Insert(index, _deletePresetButton);
+        }
 
         SetPresetBusy(false);
         UpdatePresetHints();
@@ -63,6 +76,12 @@ public partial class MainWindow
 
         SavePresetButton.IsEnabled = !busy;
         PresetComboBox.IsEnabled = !busy;
+
+        if (_deletePresetButton is not null)
+        {
+            _deletePresetButton.IsEnabled =
+                !busy && _loadedPreset is not null;
+        }
     }
 
     private void UpdatePresetHints()
@@ -78,36 +97,56 @@ public partial class MainWindow
             (_loadedPreset is null
                 ? "更新対象は未選択です。"
                 : $"更新対象: {_loadedPreset.Name}" +
-                  $"（ID: {_loadedPreset.Id}）") +
-            "\n" +
-            _presetDatabase.DatabasePath;
+                  $"（ID: {_loadedPreset.Id}）")
+            + "\n"
+            + _presetDatabase.DatabasePath;
+
+        if (_deletePresetButton is not null)
+        {
+            _deletePresetButton.IsEnabled =
+                !_presetBusy && _loadedPreset is not null;
+
+            _deletePresetButton.ToolTip = _loadedPreset is null
+                ? "削除するプリセットを一覧から選択してください。"
+                : $"「{_loadedPreset.Name}」を削除します。";
+        }
+    }
+
+    private void PresetMessage(
+        string message,
+        string title,
+        MessageBoxImage icon = MessageBoxImage.Information)
+    {
+        if (_presetWindowClosed)
+            return;
+
+        MessageBox.Show(
+            this,
+            message,
+            title,
+            MessageBoxButton.OK,
+            icon);
     }
 
     private async void SavePreset_Click(
         object sender,
         RoutedEventArgs e)
     {
-        await SavePresetAsync(forceNew: false);
+        await SavePresetAsync(false);
     }
 
     private async Task SavePresetAsync(bool forceNew)
     {
-        if (_presetBusy ||
-            _checkingClose ||
-            _presetWindowClosed)
-        {
+        if (PresetOperationUnavailable)
             return;
-        }
 
         SetPresetBusy(true);
 
         try
         {
-            PresetListItem? target =
-                forceNew ? null : _loadedPreset;
+            PresetListItem? target = forceNew ? null : _loadedPreset;
 
             bool updating = target is not null;
-
             string name;
 
             if (target is null)
@@ -116,49 +155,38 @@ public partial class MainWindow
 
                 while (true)
                 {
-                    string? enteredName =
-                        AskPresetName(previousName);
+                    string? entered = AskPresetName(previousName);
 
-                    if (enteredName is null)
-                    {
+                    if (entered is null)
                         return;
-                    }
 
-                    previousName = enteredName;
+                    previousName = entered;
 
-                    // 通常の同名操作は例外にせず、
-                    // 保存する前に一覧で確認する。
-                    var items =
-                        await _presetDatabase.ListAsync();
+                    var items = await _presetDatabase.ListAsync();
 
                     if (_presetWindowClosed || _checkingClose)
-                    {
                         return;
-                    }
 
                     bool duplicate = items.Any(
-                        item => string.Equals(
-                            item.Name,
-                            enteredName,
+                        x => string.Equals(
+                            x.Name,
+                            entered,
                             StringComparison.Ordinal));
 
                     if (duplicate)
                     {
-                        MessageBox.Show(
-                            this,
-                            $"「{enteredName}」は既に登録されています。\n\n" +
+                        PresetMessage(
+                            $"「{entered}」は既に登録されています。\n" +
                             "別の名前を入力してください。\n" +
-                            "既存のプリセットを更新する場合は、" +
-                            "一覧から選択してから「保存」を押してください。",
+                            "既存の音色を更新する場合は、" +
+                            "一覧で選択して「保存」を押してください。",
                             "同じ名前では新規保存できません",
-                            MessageBoxButton.OK,
                             MessageBoxImage.Warning);
 
-                        // 名前を残した状態で入力画面を開き直す。
                         continue;
                     }
 
-                    name = enteredName;
+                    name = entered;
                     break;
                 }
             }
@@ -166,30 +194,23 @@ public partial class MainWindow
             {
                 name = target.Name;
 
-                // 別の操作や別プロセスで削除されていた場合も、
-                // 通常の確認メッセージとして扱う。
-                var items =
-                    await _presetDatabase.ListAsync();
+                var items = await _presetDatabase.ListAsync();
 
                 if (_presetWindowClosed || _checkingClose)
-                {
                     return;
-                }
 
-                bool exists = items.Any(
-                    item => item.Id == target.Id);
-
-                if (!exists)
+                if (!items.Any(x => x.Id == target.Id))
                 {
-                    MessageBox.Show(
-                        this,
-                        "更新対象のプリセットが見つかりません。\n\n" +
-                        "プリセット一覧を開いて選び直してください。\n" +
-                        "現在の音作りを新規保存する場合は、" +
-                        "保存ボタンを右クリックして" +
-                        "「別名で新規保存…」を選択してください。",
+                    _loadedPreset = null;
+
+                    await RefreshPresetListAsync();
+                    UpdatePresetHints();
+
+                    PresetMessage(
+                        "更新対象が見つかりません。\n" +
+                        "一覧から選び直すか、" +
+                        "現在の音作りを新規保存してください。",
                         "更新できません",
-                        MessageBoxButton.OK,
                         MessageBoxImage.Warning);
 
                     return;
@@ -197,19 +218,19 @@ public partial class MainWindow
             }
 
             if (_presetWindowClosed || _checkingClose)
-            {
                 return;
-            }
 
-            // UIスレッドで現在の音作り設定を取得する。
-            var snapshot = _tone.CapturePreset();
+            // UIスレッドで音作りと割り当てのスナップショットを取得する。
+            var snapshot = _tone.CapturePreset() with
+            {
+                Footswitch = _foot.CapturePresetSettings()
+            };
 
             if (target is null)
             {
-                long id =
-                    await _presetDatabase.SaveNewAsync(
-                        name,
-                        snapshot);
+                long id = await _presetDatabase.SaveNewAsync(
+                    name,
+                    snapshot);
 
                 target = new PresetListItem(id, name);
             }
@@ -221,12 +242,101 @@ public partial class MainWindow
             }
 
             if (_presetWindowClosed)
+                return;
+
+            // DB保存に成功してから更新対象を変更する。
+            _loadedPreset = target;
+            UpdatePresetHints();
+
+            try
+            {
+                await RefreshPresetListAsync();
+            }
+            catch (Exception ex)
+            {
+                PresetMessage(
+                    "保存は完了しましたが、一覧の更新に失敗しました。\n" +
+                    "プルダウンを開いて再取得してください。\n\n" +
+                    ex.Message,
+                    "保存完了・一覧更新エラー",
+                    MessageBoxImage.Warning);
+
+                return;
+            }
+
+            PresetMessage(
+                $"「{target.Name}」を" +
+                $"{(updating ? "更新" : "新規保存")}しました。",
+                "プリセット保存");
+        }
+        catch (Exception ex)
+        {
+            PresetMessage(
+                "プリセットを保存できませんでした。\n\n" +
+                ex.Message,
+                "保存エラー",
+                MessageBoxImage.Error);
+        }
+        finally
+        {
+            if (!_presetWindowClosed)
+                SetPresetBusy(false);
+        }
+    }
+
+    private async void DeletePreset_Click(
+        object sender,
+        RoutedEventArgs e)
+    {
+        if (PresetOperationUnavailable ||
+            _loadedPreset is not { } target)
+        {
+            return;
+        }
+
+        SetPresetBusy(true);
+
+        try
+        {
+            var answer = MessageBox.Show(
+                this,
+                $"「{target.Name}」を削除しますか？\n\n" +
+                "保存済みの音色と関連設定を削除します。" +
+                "元に戻すことはできません。\n" +
+                "現在の音作りとフットスイッチ割り当てはそのまま残ります。",
+                "プリセット削除の確認",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning,
+                MessageBoxResult.No);
+
+            if (answer != MessageBoxResult.Yes ||
+                _presetWindowClosed ||
+                _checkingClose)
             {
                 return;
             }
 
-            // 保存成功後にだけ更新対象を切り替える。
-            _loadedPreset = target;
+            bool deleted = await _presetDatabase.DeletePresetAsync(
+                target.Id,
+                target.Name);
+
+            if (_presetWindowClosed)
+                return;
+
+            // 現在の音作りと割り当てを維持し、保存先の選択だけ解除する。
+            _loadedPreset = null;
+
+            _updatingPresetList = true;
+
+            try
+            {
+                PresetComboBox.SelectedItem = null;
+                PresetComboBox.ItemsSource = null;
+            }
+            finally
+            {
+                _updatingPresetList = false;
+            }
 
             UpdatePresetHints();
 
@@ -236,54 +346,42 @@ public partial class MainWindow
             }
             catch (Exception ex)
             {
-                if (!_presetWindowClosed)
-                {
-                    MessageBox.Show(
-                        this,
-                        "保存は完了しましたが、" +
-                        "一覧の更新に失敗しました。\n" +
-                        "プルダウンを開いて再取得してください。\n\n" +
-                        ex.Message,
-                        "保存完了・一覧更新エラー",
-                        MessageBoxButton.OK,
-                        MessageBoxImage.Warning);
-                }
+                PresetMessage(
+                    (deleted
+                        ? "削除は完了しました。"
+                        : "対象は既に削除または変更されています。")
+                    + "\n一覧の再取得に失敗しました。" +
+                    "プルダウンを開いて再取得してください。\n\n"
+                    + ex.Message,
+                    "一覧更新エラー",
+                    MessageBoxImage.Warning);
 
                 return;
             }
 
-            if (!_presetWindowClosed)
-            {
-                MessageBox.Show(
-                    this,
-                    $"「{target.Name}」を" +
-                    $"{(updating ? "更新" : "新規保存")}しました。",
-                    "プリセット保存",
-                    MessageBoxButton.OK,
-                    MessageBoxImage.Information);
-            }
+            PresetMessage(
+                deleted
+                    ? $"「{target.Name}」を削除しました。\n" +
+                      "現在の音作りは残っています。" +
+                      "次の「保存」は新規保存になります。"
+                    : "対象は既に削除または変更されていました。" +
+                      "一覧を更新しました。",
+                "プリセット削除");
         }
         catch (Exception ex)
         {
-            // DB接続失敗、書込失敗、不正な保存データなど。
-            // 保存失敗時は_loadedPresetを変更しない。
-            if (!_presetWindowClosed)
-            {
-                MessageBox.Show(
-                    this,
-                    "プリセットを保存できませんでした。\n\n" +
-                    ex.Message,
-                    "保存エラー",
-                    MessageBoxButton.OK,
-                    MessageBoxImage.Error);
-            }
+            PresetMessage(
+                "プリセットを削除できませんでした。\n" +
+                "関連データの削除は取り消されました。\n" +
+                "他のプリセットから参照されている場合も削除できません。\n\n" +
+                ex.Message,
+                "削除エラー",
+                MessageBoxImage.Error);
         }
         finally
         {
             if (!_presetWindowClosed)
-            {
                 SetPresetBusy(false);
-            }
         }
     }
 
@@ -291,13 +389,8 @@ public partial class MainWindow
         object? sender,
         EventArgs e)
     {
-        if (_reopeningPresetList ||
-            _presetBusy ||
-            _checkingClose ||
-            _presetWindowClosed)
-        {
+        if (_reopeningPresetList || PresetOperationUnavailable)
             return;
-        }
 
         PresetComboBox.IsDropDownOpen = false;
 
@@ -305,24 +398,16 @@ public partial class MainWindow
 
         try
         {
-            // 表示上の選択だけを解除する。
-            // 成功済みの更新対象は維持する。
-            await RefreshPresetListAsync(
-                clearSelection: true);
+            await RefreshPresetListAsync(true);
 
             if (_presetWindowClosed || _checkingClose)
-            {
                 return;
-            }
 
             if (PresetComboBox.Items.Count == 0)
             {
-                MessageBox.Show(
-                    this,
+                PresetMessage(
                     "保存済みのプリセットはありません。",
-                    "プリセット一覧",
-                    MessageBoxButton.OK,
-                    MessageBoxImage.Information);
+                    "プリセット一覧");
 
                 return;
             }
@@ -342,36 +427,26 @@ public partial class MainWindow
         }
         catch (Exception ex)
         {
-            if (!_presetWindowClosed)
-            {
-                MessageBox.Show(
-                    this,
-                    "プリセット一覧を取得できませんでした。\n\n" +
-                    ex.Message,
-                    "一覧取得エラー",
-                    MessageBoxButton.OK,
-                    MessageBoxImage.Error);
-            }
+            PresetMessage(
+                "プリセット一覧を取得できませんでした。\n\n" +
+                ex.Message,
+                "一覧取得エラー",
+                MessageBoxImage.Error);
         }
         finally
         {
             if (!_presetWindowClosed)
-            {
                 SetPresetBusy(false);
-            }
         }
     }
 
     private async Task RefreshPresetListAsync(
         bool clearSelection = false)
     {
-        var items =
-            await _presetDatabase.ListAsync();
+        var items = await _presetDatabase.ListAsync();
 
         if (_presetWindowClosed)
-        {
             return;
-        }
 
         _updatingPresetList = true;
 
@@ -382,7 +457,7 @@ public partial class MainWindow
             PresetComboBox.SelectedItem = clearSelection
                 ? null
                 : items.FirstOrDefault(
-                    item => item.Id == _loadedPreset?.Id);
+                    x => x.Id == _loadedPreset?.Id);
         }
         finally
         {
@@ -395,9 +470,7 @@ public partial class MainWindow
         SelectionChangedEventArgs e)
     {
         if (_updatingPresetList ||
-            _presetBusy ||
-            _checkingClose ||
-            _presetWindowClosed ||
+            PresetOperationUnavailable ||
             PresetComboBox.SelectedItem is not PresetListItem item)
         {
             return;
@@ -411,17 +484,16 @@ public partial class MainWindow
 
         try
         {
-            var preset =
-                await _presetDatabase.LoadAsync(item.Id);
+            var preset = await _presetDatabase.LoadAsync(item.Id);
 
             if (_presetWindowClosed || _checkingClose)
-            {
                 return;
-            }
 
-            _tone.ApplySavedPreset(preset);
+            // 前回追加したpartialファイルの処理を利用する。
+            _foot.ApplyToneAndFootswitchPreset(
+                preset,
+                _tone.ApplySavedPreset);
 
-            // DB読込と画面反映の両方が成功した後に更新する。
             _loadedPreset = item;
             applied = true;
 
@@ -429,16 +501,11 @@ public partial class MainWindow
         }
         catch (Exception ex)
         {
-            if (!_presetWindowClosed)
-            {
-                MessageBox.Show(
-                    this,
-                    "プリセットを読み込めませんでした。\n\n" +
-                    ex.Message,
-                    "読込エラー",
-                    MessageBoxButton.OK,
-                    MessageBoxImage.Error);
-            }
+            PresetMessage(
+                "プリセットを読み込めませんでした。\n\n" +
+                ex.Message,
+                "読込エラー",
+                MessageBoxImage.Error);
         }
         finally
         {
@@ -450,14 +517,11 @@ public partial class MainWindow
 
                     try
                     {
-                        // 読込に失敗したプリセットを
-                        // 更新対象として扱わない。
                         PresetComboBox.SelectedItem =
                             PresetComboBox.Items
                                 .OfType<PresetListItem>()
                                 .FirstOrDefault(
-                                    value =>
-                                        value.Id == _loadedPreset?.Id);
+                                    x => x.Id == _loadedPreset?.Id);
                     }
                     finally
                     {
@@ -470,8 +534,7 @@ public partial class MainWindow
         }
     }
 
-    private string? AskPresetName(
-        string initialName = "")
+    private string? AskPresetName(string initialName = "")
     {
         var panel = new StackPanel
         {
@@ -480,8 +543,7 @@ public partial class MainWindow
 
         panel.Children.Add(new TextBlock
         {
-            Text =
-                "プリセット名（1～80文字・同名は新規登録できません）",
+            Text = "プリセット名（1～80文字・同名は新規登録できません）",
             Margin = new Thickness(0, 0, 0, 12),
             TextWrapping = TextWrapping.Wrap
         });
@@ -528,45 +590,27 @@ public partial class MainWindow
             Width = 460,
             SizeToContent = SizeToContent.Height,
             ResizeMode = ResizeMode.NoResize,
-            WindowStartupLocation =
-                WindowStartupLocation.CenterOwner,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Content = panel,
             ShowInTaskbar = false
         };
 
         save.Click += (_, _) =>
         {
-            string enteredName = nameBox.Text.Trim();
+            string name = nameBox.Text.Trim();
 
-            // 入力不備は例外にせず、その場で通知する。
-            if (enteredName.Length == 0)
+            if (name.Length is < 1 or > 80)
             {
                 MessageBox.Show(
                     dialog,
-                    "プリセット名を入力してください。\n" +
-                    "空白だけの名前は使用できません。",
+                    "空白だけの名前は使用できません。\n" +
+                    "1～80文字で入力してください。",
                     "名前の確認",
                     MessageBoxButton.OK,
                     MessageBoxImage.Warning);
 
                 nameBox.Focus();
                 nameBox.SelectAll();
-
-                return;
-            }
-
-            if (enteredName.Length > 80)
-            {
-                MessageBox.Show(
-                    dialog,
-                    "プリセット名は80文字以内にしてください。",
-                    "名前の確認",
-                    MessageBoxButton.OK,
-                    MessageBoxImage.Warning);
-
-                nameBox.Focus();
-                nameBox.SelectAll();
-
                 return;
             }
 
@@ -576,11 +620,7 @@ public partial class MainWindow
         dialog.Loaded += (_, _) =>
         {
             Keyboard.Focus(nameBox);
-
-            if (nameBox.Text.Length > 0)
-            {
-                nameBox.SelectAll();
-            }
+            nameBox.SelectAll();
         };
 
         return dialog.ShowDialog() == true
