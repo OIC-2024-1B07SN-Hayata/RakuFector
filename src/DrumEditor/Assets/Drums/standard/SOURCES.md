@@ -21,3 +21,11 @@ All exact URLs, source/output hashes, pitch shifts and authors are in provenance
 | FloorTom | [Versilian Studios / Karoryfer Samples; performance Austin McMahon](https://versilian-studios.com/virtuosity-drums/) | CC0-1.0 |
 | Crash | [Recorded sample](https://raw.githubusercontent.com/tidalcycles/uzu-drumkit/2f3e05c70ab4d73ad053a1467adec89bd27377a0/cr/10_cr_switchangel.wav) | Unlicense |
 | Ride | [Recorded sample](https://raw.githubusercontent.com/tidalcycles/uzu-drumkit/2f3e05c70ab4d73ad053a1467adec89bd27377a0/rd/10_rd_switchangel.wav) | Unlicense |
+
+## 追加パーカッション10音色
+
+Cowbell、Tambourine、Shaker、SideStick、RideBell、HighBongo、LowBongo、OpenConga、Triangle、Vibraslap。本アプリ用の合成音源。外部録音素材は使用していません。44.1 kHz PCM16 mono。
+
+## 追加パーカッション8音色
+
+Cabasa、Maracas、ShortGuiro、WoodBlock、Agogo、LowTimbale、MuteConga、Splash。本アプリ用の合成音源。44.1 kHz PCM16 mono。

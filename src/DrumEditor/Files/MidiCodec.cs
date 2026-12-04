@@ -1,4 +1,4 @@
-﻿using DrumEditor.Domain;
+using DrumEditor.Domain;
 using System.Text;
 namespace DrumEditor.Files;
 public static class MidiCodec
@@ -11,8 +11,22 @@ public static class MidiCodec
   p.Validate(); if(p.Bpm<4)throw new InvalidDataException("BPM1～3は標準MIDIの3バイトテンポに収まりません。JSONで保存してください。");
   var events=new List<(int Tick,int Priority,byte[] Data)>(); int tempo=(int)Math.Round(60000000d/p.Bpm);
   events.Add((0,0,[255,81,3,(byte)(tempo>>16),(byte)(tempo>>8),(byte)tempo])); events.Add((0,0,[255,88,4,(byte)p.BeatsPerBar,2,24,8]));
-  foreach(var original in p.Notes) { var n=original with { Tick=Timing.EffectiveTick(p,original) };events.Add((n.Tick,2,[153,(byte)Keys[(int)n.Instrument],(byte)n.Velocity])); events.Add((Math.Min(p.Length,n.Tick+60),1,[137,(byte)Keys[(int)n.Instrument],0])); }
-  events.Add((p.Length,3,[255,47,0])); using var track=new MemoryStream(); int last=0;
+  var plan=new PlaybackPlan(p,0,p.Length);
+  var notes=plan.Notes(p).Take(400001).ToArray();
+  if(notes.Length>400000)throw new InvalidDataException("反復を含むMIDIの音符数が多すぎます。反復回数を減らしてください。");
+  foreach(var group in notes.GroupBy(n=>n.Instrument))
+  {
+   var ordered=group.OrderBy(n=>n.Tick).ToArray();
+   for(int i=0;i<ordered.Length;i++)
+   {
+    var n=ordered[i];
+    int off=Math.Min(plan.Length,n.Tick+60);
+    if(i+1<ordered.Length)off=Math.Min(off,ordered[i+1].Tick);
+    events.Add((n.Tick,2,[153,(byte)Keys[(int)n.Instrument],(byte)n.Velocity]));
+    events.Add((off,1,[137,(byte)Keys[(int)n.Instrument],0]));
+   }
+  }
+  events.Add((plan.Length,3,[255,47,0])); using var track=new MemoryStream(); int last=0;
   foreach(var e in events.OrderBy(e=>e.Tick).ThenBy(e=>e.Priority)) { Vlq(track,e.Tick-last); track.Write(e.Data); last=e.Tick; }
   using var file=new MemoryStream(); file.Write("MThd"u8); Number(file,6,4); Number(file,0,2); Number(file,1,2); Number(file,960,2); file.Write("MTrk"u8); Number(file,(int)track.Length,4); track.Position=0;track.CopyTo(file);
   string temp=path+"."+Guid.NewGuid()+".tmp";try{File.WriteAllBytes(temp,file.ToArray());File.Move(temp,path,true);}finally{if(File.Exists(temp))File.Delete(temp);}
@@ -42,8 +56,8 @@ public static class MidiCodec
   double bpm=60000000d/initialTempo;if(bpm<1||bpm>300||initialMeter.Num is <3 or >6||initialMeter.Den!=2)throw new InvalidDataException("テンポまたは拍子が対応範囲外です。");
   var p=new Pattern{Bpm=(int)Math.Round(bpm,MidpointRounding.AwayFromZero),BeatsPerBar=initialMeter.Num,Bars=1};int quantized=0,merged=0;double maxMove=0;
   var positions=new Dictionary<(Instrument,int),int>();
-  foreach(var n in raw){double scaled=n.Tick*960d/ppq;int tick=checked((int)(Math.Round(scaled/240,MidpointRounding.AwayFromZero)*240));if(Math.Abs(scaled-tick)>0.001){quantized++;maxMove=Math.Max(maxMove,Math.Abs(scaled-tick));}var inst=(Instrument)Array.IndexOf(Keys,n.Key);if(positions.TryGetValue((inst,tick),out int idx)){merged++;p.Notes[idx]=p.Notes[idx] with{Velocity=Math.Max(n.Velocity,p.Notes[idx].Velocity)};}else{if(p.Notes.Count>=InstrumentCatalog.MaxNotes)throw new InvalidDataException("音符が15,360件を超えています。");positions.Add((inst,tick),p.Notes.Count);p.Notes.Add(new(Guid.NewGuid(),inst,tick,n.Velocity));}}
-  double length=Math.Max(end*960d/ppq,p.Notes.Count==0?0:p.Notes.Max(n=>n.Tick)+240);p.Bars=Math.Max(1,checked((int)Math.Ceiling(length/(p.BeatsPerBar*960))));p.Validate();
-  return(p,$"{p.Bars}小節・{p.Notes.Count}音\n無視: {ignored}音、量子化: {quantized}音（最大{maxMove:0.##}tick）、重複統合: {merged}音\nテンポ: {bpm:0.###} → {p.Bpm} BPM\n微調整とスウィングは保持せず、240tickに量子化します。\nこの内容を適用しますか？");
+  foreach(var n in raw){double scaled=n.Tick*960d/ppq;int tick=checked((int)(Math.Round(scaled/GridTiming.Unit,MidpointRounding.AwayFromZero)*GridTiming.Unit));if(Math.Abs(scaled-tick)>0.001){quantized++;maxMove=Math.Max(maxMove,Math.Abs(scaled-tick));}var inst=(Instrument)Array.IndexOf(Keys,n.Key);if(positions.TryGetValue((inst,tick),out int idx)){merged++;p.Notes[idx]=p.Notes[idx] with{Velocity=Math.Max(n.Velocity,p.Notes[idx].Velocity)};}else{if(p.Notes.Count>=InstrumentCatalog.MaxNotes)throw new InvalidDataException($"音符が{InstrumentCatalog.MaxNotes:N0}件を超えています。");positions.Add((inst,tick),p.Notes.Count);p.Notes.Add(new(Guid.NewGuid(),inst,tick,n.Velocity));}}
+  double length=Math.Max(end*960d/ppq,p.Notes.Count==0?0:p.Notes.Max(n=>n.Tick)+GridTiming.Unit);p.Bars=Math.Max(1,checked((int)Math.Ceiling(length/(p.BeatsPerBar*960))));p.Validate();
+  return(p,$"{p.Bars}小節・{p.Notes.Count}音\n無視: {ignored}音、量子化: {quantized}音（最大{maxMove:0.##}tick）、重複統合: {merged}音\nテンポ: {bpm:0.###} → {p.Bpm} BPM\n発音位置は5tickに量子化します。\nこの内容を適用しますか？");
  }
 }

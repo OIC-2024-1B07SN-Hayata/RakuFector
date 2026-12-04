@@ -1,4 +1,4 @@
-﻿using DrumEditor.Domain;
+using DrumEditor.Domain;
 namespace DrumEditor.Audio;
 public sealed record WavOptions(int First,int Last,int Repeats,bool Tail,bool Metronome,int SoloMask,float Volume);
 public static class WavExporter
@@ -7,13 +7,17 @@ public static class WavExporter
     {
         p.Validate();EditingOperations.ValidateBars(p,o.First,o.Last);if(o.Repeats is <1 or >16 || !float.IsFinite(o.Volume)||o.Volume is <0 or >1)throw new InvalidDataException("出力設定が不正です。");
         int start=(o.First-1)*p.BeatsPerBar*960,end=o.Last*p.BeatsPerBar*960;Timing.ValidateRange(p,start,end);
-        double rate=60d*kit.SampleRate/(p.Bpm*960);long frames=(long)Math.Round((end-start)*o.Repeats*rate,MidpointRounding.AwayFromZero);
+        var plan=new PlaybackPlan(p,start,end);
+        double rate=60d*kit.SampleRate/(p.Bpm*960);long frames=(long)Math.Round((long)plan.Length*o.Repeats*rate,MidpointRounding.AwayFromZero);
+        if(frames>kit.SampleRate*1800L||frames*4>1024L*1024*1024)throw new InvalidDataException("WAVは30分または1GiB以内にしてください。");
         if(o.Tail)
         {
             int mask=p.Tracks.Where(t=>t.Enabled).Sum(t=>1<<(int)t.Instrument);if(o.SoloMask!=0)mask&=o.SoloMask;
             long final=frames;
-            foreach(var n in p.Notes.Where(n=>n.Tick>=start&&n.Tick<end&&(mask&(1<<(int)n.Instrument))!=0))final=Math.Max(final,(long)Math.Round(((end-start)*(o.Repeats-1)+Timing.EffectiveTick(p,n)-start)*rate,MidpointRounding.AwayFromZero)+kit.Samples[(int)n.Instrument].Frames);
-            if(o.Metronome)final=Math.Max(final,(long)Math.Round(((end-start)*o.Repeats-960)*rate)+kit.SampleRate/20);
+                        foreach(var segment in plan.Segments)
+                foreach(var n in p.Notes.Where(n=>n.Tick>=segment.Start&&n.Tick<segment.End&&(mask&(1<<(int)n.Instrument))!=0))
+                    final=Math.Max(final,(long)Math.Round(((long)plan.Length*(o.Repeats-1)+segment.Offset+Timing.EffectiveTick(p,n)-segment.Start)*rate,MidpointRounding.AwayFromZero)+kit.Samples[(int)n.Instrument].Frames);
+            if(o.Metronome)final=Math.Max(final,(long)Math.Round(((long)plan.Length*o.Repeats-960)*rate)+kit.SampleRate/20);
             frames=final;
         }
         if(frames>kit.SampleRate*1800L||frames*4>1024L*1024*1024)throw new InvalidDataException("WAVは30分または1GiB以内にしてください。");return frames;
@@ -21,7 +25,8 @@ public static class WavExporter
     public static void Save(string path,Pattern p,SampleKit kit,WavOptions o,CancellationToken cancellation,IProgress<double>? progress=null)
     {
         long total=Frames(p,kit,o);int start=(o.First-1)*p.BeatsPerBar*960,end=o.Last*p.BeatsPerBar*960;
-        long musical=(long)Math.Round((end-start)*o.Repeats*60d*kit.SampleRate/(p.Bpm*960),MidpointRounding.AwayFromZero);
+        var plan=new PlaybackPlan(p,start,end);
+        long musical=(long)Math.Round((long)plan.Length*o.Repeats*60d*kit.SampleRate/(p.Bpm*960),MidpointRounding.AwayFromZero);
         var source=new DrumRenderSource(kit){EnabledMask=p.Tracks.Where(t=>t.Enabled).Sum(t=>1<<(int)t.Instrument),SoloMask=o.SoloMask,Metronome=o.Metronome};source.Publish(p,start,end);source.Start(0);
         var stage=new DeviceOutputStage(kit.SampleRate,o.Volume);var data=new float[2048*2];string temp=path+"."+Guid.NewGuid()+".tmp";
         long lastProgress=0;

@@ -65,6 +65,96 @@
       "id": "Ride",
       "file": "ride.wav",
       "gain": 0.7
+    },
+    {
+      "id": "Cowbell",
+      "file": "cowbell.wav",
+      "gain": 0.68
+    },
+    {
+      "id": "Tambourine",
+      "file": "tambourine.wav",
+      "gain": 0.68
+    },
+    {
+      "id": "Shaker",
+      "file": "shaker.wav",
+      "gain": 0.68
+    },
+    {
+      "id": "SideStick",
+      "file": "sidestick.wav",
+      "gain": 0.68
+    },
+    {
+      "id": "RideBell",
+      "file": "ridebell.wav",
+      "gain": 0.68
+    },
+    {
+      "id": "HighBongo",
+      "file": "highbongo.wav",
+      "gain": 0.68
+    },
+    {
+      "id": "LowBongo",
+      "file": "lowbongo.wav",
+      "gain": 0.68
+    },
+    {
+      "id": "OpenConga",
+      "file": "openconga.wav",
+      "gain": 0.68
+    },
+    {
+      "id": "Triangle",
+      "file": "triangle.wav",
+      "gain": 0.68
+    },
+    {
+      "id": "Vibraslap",
+      "file": "vibraslap.wav",
+      "gain": 0.68
+    },
+    {
+      "id": "Cabasa",
+      "file": "cabasa.wav",
+      "gain": 0.24
+    },
+    {
+      "id": "Maracas",
+      "file": "maracas.wav",
+      "gain": 0.24
+    },
+    {
+      "id": "ShortGuiro",
+      "file": "shortguiro.wav",
+      "gain": 0.24
+    },
+    {
+      "id": "WoodBlock",
+      "file": "woodblock.wav",
+      "gain": 0.24
+    },
+    {
+      "id": "Agogo",
+      "file": "agogo.wav",
+      "gain": 0.24
+    },
+    {
+      "id": "LowTimbale",
+      "file": "lowtimbale.wav",
+      "gain": 0.24
+    },
+    {
+      "id": "MuteConga",
+      "file": "muteconga.wav",
+      "gain": 0.24
+    },
+    {
+      "id": "Splash",
+      "file": "splash.wav",
+      "gain": 0.24
     }
   ]
 }

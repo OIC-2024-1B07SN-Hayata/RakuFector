@@ -1,4 +1,4 @@
-﻿using System.Text.Json;
+using System.Text.Json;
 using DrumEditor.Domain;
 namespace DrumEditor.Audio;
 
@@ -39,7 +39,7 @@ public static class SampleKitLoader
             manifest.Instruments.Count != InstrumentCatalog.Count ||
             manifest.Instruments.Any(x => x is null || !Enum.IsDefined(x.Id)) ||
             manifest.Instruments.Select(x => x.Id).Distinct().Count() != InstrumentCatalog.Count)
-            throw new InvalidDataException("音源表には13音色を重複なく指定してください。");
+            throw new InvalidDataException($"音源表には{InstrumentCatalog.Count}音色を重複なく指定してください。");
         var result = new DrumSample[InstrumentCatalog.Count];
         long bytes = 0;
         foreach (var entry in manifest.Instruments)

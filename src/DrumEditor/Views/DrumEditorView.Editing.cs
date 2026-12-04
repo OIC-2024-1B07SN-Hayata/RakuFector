@@ -2,6 +2,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Input;
 using DrumEditor.Controls;
 using DrumEditor.Domain;
 using DrumEditor.Files;
@@ -11,7 +12,11 @@ namespace DrumEditor.Views;
 public partial class DrumEditorView
 {
     readonly HashSet<Guid> selectedNotes=[];
-    int firstBar,lastBar,barAnchor,loopFirst,loopLast;
+    readonly SortedSet<int> selectedBars = [];
+    int firstBar => selectedBars.Min;
+    int lastBar => selectedBars.Max;
+    bool hasContinuousBars => selectedBars.Count > 0 && selectedBars.Count == lastBar - firstBar + 1;
+    int barAnchor,loopFirst,loopLast;
     bool rangeLoop,preferencesEnabled;
     double? restoredRatio;
     BarClipboard? barClipboard;
@@ -28,15 +33,55 @@ public partial class DrumEditorView
             Refresh();
         };
         DrumGrid.BoxSelect+=ids=>{selectedNotes.Clear();selectedNotes.UnionWith(ids);DrumGrid.Selected=VelocityGrid.Selected=ids.Count==1?ids.Single():null;Refresh();};
-        DrumGrid.CursorPosition+=tick=>editCursorTick=tick;
+        BeatRuler.Seek+=SeekPlayhead;
+        foreach(var grid in Grids()) grid.PlainClick += ClearBarSelection;
+        DrumGrid.CursorPosition += tick => editCursorTick = tick;
+        BeatRuler.CursorPosition += tick =>
+        {
+            editCursorTick = DrumGrid.CursorTick = tick;
+            DrumGrid.InvalidateVisual();
+            Hint.Text = $"編集位置：{tick / (P.BeatsPerBar * 960) + 1}.{tick / 960 % P.BeatsPerBar + 1}.{tick % 960 / 240 + 1}";
+        };
         DrumGrid.MoveAcross+=(delta,rows)=>MoveSelectedNotes(delta,rows);
         DrumGrid.MoveGroup+=delta=>Change(p=>EditingOperations.MoveSelection(p,selectedNotes,delta));
-        BeatRuler.BarSelect+=(bar,extend)=>
+        BeatRuler.BarSelect += (bar, modifiers) =>
         {
-            if(IsPlaying||busy)return;
-            if(!extend||barAnchor==0)barAnchor=bar;
-            firstBar=Math.Min(barAnchor,bar);lastBar=Math.Max(barAnchor,bar);
-            if(rangeLoop){try{Timing.ValidateRange(P,(firstBar-1)*P.BeatsPerBar*960,lastBar*P.BeatsPerBar*960);loopFirst=firstBar;loopLast=lastBar;}catch(Exception ex){rangeLoop=false;Hint.Text=ex.Message;}}
+            if(IsPlaying || busy) return;
+            if((modifiers & ModifierKeys.Shift) != 0)
+            {
+                if(barAnchor == 0) barAnchor = bar;
+                selectedBars.Clear();
+                selectedBars.UnionWith(Enumerable.Range(Math.Min(barAnchor, bar), Math.Abs(barAnchor - bar) + 1));
+            }
+            else if((modifiers & ModifierKeys.Control) != 0)
+            {
+                if(selectedBars.Add(bar)) barAnchor = bar;
+                else
+                {
+                    selectedBars.Remove(bar);
+                    if(barAnchor == bar) barAnchor = lastBar;
+                }
+            }
+            else
+            {
+                selectedBars.Clear();
+                selectedBars.Add(bar);
+                barAnchor = bar;
+            }
+            if(rangeLoop)
+            {
+                rangeLoop = hasContinuousBars;
+                if(rangeLoop)
+                {
+                    try
+                    {
+                        Timing.ValidateRange(P, (firstBar - 1) * P.BeatsPerBar * 960, lastBar * P.BeatsPerBar * 960);
+                        loopFirst = firstBar;
+                        loopLast = lastBar;
+                    }
+                    catch(InvalidDataException ex) { rangeLoop = false; Hint.Text = ex.Message; }
+                }
+            }
             Refresh();
         };
         preferencesEnabled=!snapshot&&!Environment.GetCommandLineArgs()[0].Contains("UiTests",StringComparison.OrdinalIgnoreCase);
@@ -45,7 +90,7 @@ public partial class DrumEditorView
         {
             if(restoredRatio is {} ratio)
             {
-                double available=RollArea.ActualHeight-42;
+                double available=RollArea.ActualHeight-80;
                 if(available>=180){RollArea.RowDefinitions[1].Height=new GridLength(1,GridUnitType.Star);RollArea.RowDefinitions[3].Height=new GridLength(Math.Clamp(available*ratio,80,available-100));UpdateLayoutWidths();}
                 restoredRatio=null;
             }
@@ -69,7 +114,7 @@ public partial class DrumEditorView
         Guid[] ids=[];Change(p=>ids=EditingOperations.PasteNotes(p,noteClipboard,editCursorTick));
         if(ids.Length==0)return;
         selectedNotes.Clear();selectedNotes.UnionWith(ids);DrumGrid.Selected=VelocityGrid.Selected=ids.Length==1?ids[0]:null;
-        editCursorTick=Math.Min(P.Length-240,editCursorTick+noteClipboard.Max(n=>n.Tick)+3840/P.GridDivision);DrumGrid.CursorTick=editCursorTick;Refresh();
+        editCursorTick=Math.Min(P.Length-GridTiming.Unit,editCursorTick+noteClipboard.Max(n=>n.Tick)+GridTiming.Step(P.GridDivision));DrumGrid.CursorTick=editCursorTick;Refresh();
     }
     void MoveSelectedNotes(int ticks,int rows)
     {
@@ -81,31 +126,56 @@ public partial class DrumEditorView
     void PruneSelection(){selectedNotes.RemoveWhere(id=>!P.Notes.Any(n=>n.Id==id));if(DrumGrid.Selected is {} id&&!selectedNotes.Contains(id))DrumGrid.Selected=VelocityGrid.Selected=null;}
     void UpdateAdvancedTransport(bool stopped)
     {
-        CopyBarsButton.IsEnabled=stopped&&firstBar>0;
+        CopyBarsButton.IsEnabled=stopped&&hasContinuousBars;
         DuplicateBarsButton.IsEnabled=stopped;
-        PasteBarsButton.IsEnabled=stopped&&firstBar>0&&barClipboard!=null;
-        RangeLoopButton.IsEnabled=stopped&&(firstBar>0||rangeLoop);
+        PasteBarsButton.IsEnabled=stopped&&hasContinuousBars&&barClipboard!=null;
+        RangeLoopButton.IsEnabled=stopped&&(hasContinuousBars||rangeLoop);
         RangeLoopButton.Background=rangeLoop?Accent:Brush("#202329");RangeLoopButton.Foreground=rangeLoop?Brushes.Black:Brush("#CDD2DA");
-        RangeText.Text=firstBar>0?$"選択 {firstBar}～{lastBar}小節{(rangeLoop?" · 範囲ループON":"")}":"拍見出しで小節を選択 · Shiftで範囲";
-        foreach(var grid in Grids()){grid.RangeFirst=rangeLoop?loopFirst:firstBar;grid.RangeLast=rangeLoop?loopLast:lastBar;grid.InvalidateVisual();}
+        string selection = hasContinuousBars ? $"{firstBar}～{lastBar}" : string.Join("・", selectedBars);
+        RangeText.Text = selectedBars.Count > 0
+            ? $"選択 {selection}小節{(rangeLoop ? " · 範囲ループON" : "")}"
+            : "拍見出し：ダブルクリックで小節選択 · Shiftで範囲 · Ctrlで個別選択";
+        foreach(var grid in Grids())
+        {
+            grid.SelectedBars = selectedBars;
+            grid.InvalidateVisual();
+        }
     }
     void ApplyLoopToAudio()=>audio?.SetLoopRange(rangeLoop?(loopFirst-1)*P.BeatsPerBar*960:0,rangeLoop?loopLast*P.BeatsPerBar*960:0);
-    void ResetRange(){firstBar=lastBar=barAnchor=loopFirst=loopLast=0;rangeLoop=false;ApplyLoopToAudio();}
+    void ResetRange(){playheadTick=0;selectedBars.Clear();barAnchor=loopFirst=loopLast=0;rangeLoop=false;ApplyLoopToAudio();}
+    void EditToolbarBlankClick(object sender, MouseButtonEventArgs e)
+    {
+        if(ReferenceEquals(e.OriginalSource, sender) && Keyboard.Modifiers == ModifierKeys.None)
+            ClearBarSelection();
+    }
+
+    void ClearBarSelection()
+    {
+        if(selectedBars.Count == 0 || busy) return;
+        bool wasLooping = rangeLoop;
+        selectedBars.Clear();
+        barAnchor = loopFirst = loopLast = 0;
+        rangeLoop = false;
+        if(wasLooping)
+        {
+            ApplyLoopToAudio();
+            audio?.Publish(P);
+        }
+        UpdateTransport();
+    }
     void CopyBarsClick(object sender,RoutedEventArgs e)=>Safe(CopyBars);
     void PasteBarsClick(object sender,RoutedEventArgs e)=>Safe(()=>PasteBars(false));
     void DuplicateBarsClick(object sender,RoutedEventArgs e)=>Safe(()=>PasteBars(true));
-    void RangeLoopClick(object sender,RoutedEventArgs e)=>Safe(()=>{if(IsPlaying)return;if(!rangeLoop&&firstBar==0)throw new InvalidDataException("小節を選択してください。");if(!rangeLoop)Timing.ValidateRange(P,(firstBar-1)*P.BeatsPerBar*960,lastBar*P.BeatsPerBar*960);rangeLoop=!rangeLoop;loopFirst=firstBar;loopLast=lastBar;Refresh();});
-    void CopyBars(){if(IsPlaying)throw new InvalidDataException("小節編集の前に停止してください。");barClipboard=EditingOperations.CopyBars(P,firstBar,lastBar);Hint.Text=$"{barClipboard.Bars}小節をコピーしました。";UpdateTransport();}
+    void RangeLoopClick(object sender,RoutedEventArgs e)=>Safe(()=>{if(IsPlaying)return;if(!rangeLoop&&!hasContinuousBars)throw new InvalidDataException("小節を選択してください。");if(!rangeLoop)Timing.ValidateRange(P,(firstBar-1)*P.BeatsPerBar*960,lastBar*P.BeatsPerBar*960);rangeLoop=!rangeLoop;loopFirst=firstBar;loopLast=lastBar;Refresh();});
+    void CopyBars(){if(IsPlaying)throw new InvalidDataException("小節編集の前に停止してください。");if(!hasContinuousBars)throw new InvalidDataException("コピーする連続した小節を選択してください。");barClipboard=EditingOperations.CopyBars(P,firstBar,lastBar);Hint.Text=$"{barClipboard.Bars}小節をコピーしました。";UpdateTransport();}
     void PasteBars(bool duplicate)
     {
         if(IsPlaying)throw new InvalidDataException("小節編集の前に停止してください。");
         if(duplicate){RepeatBarsDialog();return;}
-        EditingOperations.ValidateBars(P,firstBar,lastBar);
-        var clip=duplicate?EditingOperations.CopyBars(P,firstBar,lastBar):barClipboard??throw new InvalidDataException("小節をコピーしてください。");
-        int destination=duplicate?lastBar+1:firstBar,end=EditingOperations.PasteEnd(P,clip,destination),startTick=(destination-1)*P.BeatsPerBar*960,endTick=end*P.BeatsPerBar*960;
-        int replaced=P.Notes.Count(n=>n.Tick>=startTick&&n.Tick<endTick);
-        if((replaced>0||end>P.Bars)&&!Confirm($"{destination}～{end}小節へ貼り付けます。\n置き換える音符: {replaced}音\n変更後: {Math.Max(P.Bars,end)}小節\n続けますか？"))return;
-        Change(p=>EditingOperations.PasteBars(p,clip,destination));
+        if(!hasContinuousBars) throw new InvalidDataException("貼り付け先には連続した小節を選択してください。");
+        var clip = barClipboard ?? throw new InvalidDataException("小節をコピーしてください。");
+        int destination = firstBar;
+        Change(p => EditingOperations.PasteBars(p, clip, destination));
     }
     void AddAdvancedMenu(ContextMenu menu)
     {
@@ -115,32 +185,28 @@ public partial class DrumEditorView
         var notesMenu=new MenuItem{Header="音符編集"};menu.Items.Add(notesMenu);
         Add(notesMenu,"全選択 (Ctrl+A)",SelectAllNotes);Add(notesMenu,"コピー (Ctrl+C)",()=>CopySelectedNotes());Add(notesMenu,"切り取り (Ctrl+X)",()=>CopySelectedNotes(true));Add(notesMenu,"貼り付け (Ctrl+V)",PasteSelectedNotes);
         var strength=new MenuItem{Header="選択音符の強さ"};menu.Items.Add(strength);Add(strength,"同じ値に設定",()=>EditVelocities(false));Add(strength,"増減",()=>EditVelocities(true));
-        menu.Opened+=(_,_)=>{bars.IsEnabled=!IsPlaying;copy.IsEnabled=firstBar>0;duplicate.IsEnabled=true;paste.IsEnabled=barClipboard!=null&&firstBar>0;strength.IsEnabled=selectedNotes.Count>0;};
+        menu.Opened+=(_,_)=>{bars.IsEnabled=!IsPlaying;copy.IsEnabled=hasContinuousBars;duplicate.IsEnabled=true;paste.IsEnabled=barClipboard!=null&&hasContinuousBars;strength.IsEnabled=selectedNotes.Count>0;};
     }
     void RepeatBarsDialog()
     {
-        int sourceFirst=firstBar>0?firstBar:1,sourceLast=lastBar>0?lastBar:sourceFirst;
-        var form=new OptionsDialog("指定小節まで繰り返し複製"){Owner=Window.GetWindow(this)};
+        int sourceFirst=firstBar>0?firstBar:1,sourceLast=hasContinuousBars?lastBar:sourceFirst;
+        var form=new OptionsDialog("指定小節まで繰り返し複製"){Owner = Window.GetWindow(this)};
         form.Text("コピー元の範囲を、複製先の終了小節まで繰り返します。最後の繰り返しは指定した終了小節で区切ります。");
         form.Number("sourceFirst","コピー元 開始小節",sourceFirst,1,P.Bars);
         form.Number("sourceLast","コピー元 終了小節",sourceLast,1,P.Bars);
-        int destination=Math.Min(64,sourceLast+1);
-        form.Number("first","複製先 開始小節",destination,1,64);
-        form.Number("last","何小節まで複製するか",Math.Min(64,Math.Max(P.Bars,destination+sourceLast-sourceFirst)),1,64);
+        int destination=Math.Min(Pattern.MaxBars,sourceLast+1);
+        form.Number("first","複製先 開始小節",destination,1,Pattern.MaxBars);
+        form.Number("last","何小節まで複製するか",Math.Min(Pattern.MaxBars,Math.Max(P.Bars,destination+sourceLast-sourceFirst)),1,Pattern.MaxBars);
         if(form.ShowDialog()!=true)return;
         var clip=EditingOperations.CopyBars(P,form.Number("sourceFirst"),form.Number("sourceLast"));
         int first=form.Number("first"),last=form.Number("last");
         if(last<first)throw new InvalidDataException("複製先の終了小節は開始小節以降にしてください。");
-        int start=(first-1)*P.BeatsPerBar*960,end=last*P.BeatsPerBar*960;
-        int replaced=P.Notes.Count(n=>n.Tick>=start&&n.Tick<end);
-        var preview=P.Copy();EditingOperations.RepeatBars(preview,clip,first,last);preview.Validate();
-        if(!Confirm($"コピー元: {form.Number("sourceFirst")}～{form.Number("sourceLast")}小節\n複製先: {first}～{last}小節\n置換する音符: {replaced}音\n変更後: {preview.Bars}小節\nまとめて複製しますか？（Undo1回で戻せます）"))return;
         Change(p=>EditingOperations.RepeatBars(p,clip,first,last));
     }
     void EditVelocities(bool relative)
     {
         if(selectedNotes.Count==0)return;
-        var dialog=new ValueDialog("選択音符の強さ",relative?"全選択音符の強さを増減します。":"全選択音符を同じ強さに設定します。",relative?0:100,relative?-126:1,relative?126:127){Owner=Window.GetWindow(this)};
+        var dialog=new ValueDialog("選択音符の強さ",relative?"全選択音符の強さを増減します。":"全選択音符を同じ強さに設定します。",relative?0:100,relative?-126:1,relative?126:127){Owner = Window.GetWindow(this)};
         if(dialog.ShowDialog()!=true)return;
         int limited=0;Change(p=>limited=EditingOperations.SetVelocities(p,selectedNotes,dialog.Value,relative));Hint.Text=$"{selectedNotes.Count}音の強さを変更しました。上限・下限: {limited}音";
     }
@@ -151,7 +217,7 @@ public partial class DrumEditorView
         var dialog=new ValueDialog(InstrumentCatalog.Get(instrument).Name+" 音量","楽器の音量 0～100%　音符の強さは変わりません。",original.VolumePercent,0,100,true,value=>
         {
             var preview=P.Copy();int index=preview.Tracks.FindIndex(t=>t.Instrument==instrument);preview.Tracks[index]=preview.Tracks[index] with{VolumePercent=value};audio?.SetTrackVolumes(preview);
-        }){Owner=Window.GetWindow(this)};
+        }){Owner = Window.GetWindow(this)};
         bool accepted=dialog.ShowDialog()==true;
         audio?.SetTrackVolumes(P);
         if(accepted)Change(p=>{int index=p.Tracks.FindIndex(t=>t.Instrument==instrument);p.Tracks[index]=p.Tracks[index] with{VolumePercent=dialog.Value};});
@@ -176,30 +242,65 @@ public partial class DrumEditorView
         };
         row.Children.Add(slider);return row;
     }
+    bool expandedNotes;
+    double? expandedNoteRowHeight;
+
+    void ToggleExpandedNotes(object sender, RoutedEventArgs e) => SetExpandedNotes(!expandedNotes);
+
+    void SmallerNoteRows(object sender, RoutedEventArgs e) => ResizeNoteRows(-12);
+    void LargerNoteRows(object sender, RoutedEventArgs e) => ResizeNoteRows(12);
+
+    void ResizeNoteRows(int delta)
+    {
+        double topRow = Scroller.VerticalOffset / DrumGrid.RowHeight;
+        expandedNoteRowHeight = Math.Clamp(DrumGrid.RowHeight + delta, 32, 96);
+        UpdateLayoutWidths();
+        Scroller.UpdateLayout();
+        Scroller.ScrollToVerticalOffset(topRow * DrumGrid.RowHeight);
+    }
+
+    void SetExpandedNotes(bool expanded)
+    {
+        var notesRow = RollArea.RowDefinitions[1];
+        var velocityRow = RollArea.RowDefinitions[3];
+        // Use the current split as weights so it scales with either window layout.
+        if(notesRow.ActualHeight > 0 && velocityRow.ActualHeight > 0)
+        {
+            notesRow.Height = new GridLength(notesRow.ActualHeight, GridUnitType.Star);
+            velocityRow.Height = new GridLength(velocityRow.ActualHeight, GridUnitType.Star);
+        }
+
+        expandedNotes = expanded;
+        var visibility = expanded ? Visibility.Collapsed : Visibility.Visible;
+        CardScroller.Visibility = visibility;
+        NavigationPane.Visibility = visibility;
+        NavigationColumn.Width = new GridLength(expanded ? 0 : 126);
+        SmallerRowsButton.Visibility = LargerRowsButton.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
+        TrackCardsRow.Height = new GridLength(expanded ? 0 : 118);
+        ExpandNotesButton.Content = expanded ? "元の表示に戻す" : "音符画面を拡大";
+        ExpandNotesButton.ToolTip = expanded ? "左メニューと楽器カードを戻す（Esc）" :
+            "左メニューと楽器カードをたたみ、編集エリアを広く表示";
+        UpdateLayoutWidths();
+    }
+
     void RestoreUiPreferences()
     {
-        var settings = UiSettingsStore.Load(UiSettingsStore.DefaultPath);
-        if (settings is null) return;
-        zoomPercent = ZoomValues.Contains(settings.ZoomPercent) ? settings.ZoomPercent : 100;
-        restoredRatio = settings.VelocityRatio;
-        midiFolder = Directory.Exists(settings.MidiFolder) ? settings.MidiFolder : null;
+        var settings=UiSettingsStore.Load(UiSettingsStore.DefaultPath);if(settings==null)return;
+        countInEnabled=settings.CountIn;
+        zoomPercent=ZoomValues.Contains(settings.ZoomPercent)?settings.ZoomPercent:100;restoredRatio=settings.VelocityRatio;midiFolder=Directory.Exists(settings.MidiFolder)?settings.MidiFolder:null;
     }
     void SaveUiPreferences()
     {
-        if (!preferencesEnabled || !IsLoaded) return;
+        if(!preferencesEnabled||!IsLoaded)return;
         try
         {
             var window = Window.GetWindow(this);
             var bounds = window?.WindowState == WindowState.Normal
                 ? new Rect(window.Left, window.Top, window.ActualWidth, window.ActualHeight)
                 : window?.RestoreBounds ?? new Rect(0, 0, 1600, 960);
-            double total = RollArea.RowDefinitions[1].ActualHeight + RollArea.RowDefinitions[3].ActualHeight;
-            UiSettingsStore.Save(UiSettingsStore.DefaultPath, new(bounds.Left, bounds.Top,
-                Math.Max(1000, bounds.Width), Math.Max(700, bounds.Height),
-                window?.WindowState == WindowState.Maximized,
-                total > 0 ? RollArea.RowDefinitions[3].ActualHeight / total : .3,
-                midiFolder, zoomPercent));
+            double total=RollArea.RowDefinitions[1].ActualHeight+RollArea.RowDefinitions[3].ActualHeight;
+            UiSettingsStore.Save(UiSettingsStore.DefaultPath,new(bounds.Left,bounds.Top,Math.Max(1000,bounds.Width),Math.Max(700,bounds.Height),window?.WindowState==WindowState.Maximized,total>0?RollArea.RowDefinitions[3].ActualHeight/total:.3,midiFolder,zoomPercent,countInEnabled));
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException){ }
     }
 }
