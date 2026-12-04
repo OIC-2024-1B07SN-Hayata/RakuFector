@@ -17,11 +17,24 @@ namespace FXForge.Views;
 
 public partial class TonePage : UserControl, INotifyPropertyChanged
 {
+    public bool FootswitchAssignmentMode { get; private set; } 
+
+    private bool CanDragEffect(EffectItem effect)
+    {
+        if (FootswitchAssignmentMode)
+        {
+            return effect.SlotName is
+                "DRIVE A" or "DRIVE B" or "AMP" or "DELAY";
+        }
+        return effect.CanMove;
+    }
     public void ShowFootswitchPanel(
         FootswitchPage footswitchPage,
         bool showFootswitch)
     {
-        if(!ToneLayout.Children.Contains(footswitchPage))
+        FootswitchAssignmentMode = showFootswitch;
+
+        if (!ToneLayout.Children.Contains(footswitchPage))
         {
             Grid.SetRow(footswitchPage, 2);
             ToneLayout.Children.Add(footswitchPage);
@@ -887,7 +900,7 @@ public partial class TonePage : UserControl, INotifyPropertyChanged
             SelectedEffect = effect;
         }
 
-        if (!effect.CanMove)
+        if (!CanDragEffect(effect))
         {
             return;
         }

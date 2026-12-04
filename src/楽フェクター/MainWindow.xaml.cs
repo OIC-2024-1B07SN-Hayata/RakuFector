@@ -291,12 +291,18 @@ public partial class MainWindow : Window
         ShellHeader.Visibility = ShellSidebar.Visibility = ShellFooter.Visibility =
             drumPage ? Visibility.Collapsed : Visibility.Visible;
         Title = drumPage ? "楽フェクター — " + _drum.EditorTitle : "楽フェクター";
+
+        if (page is "Tone" or "Footswitch")
+        {
+            _foot.SetEmbeddedMode(true);
+            _tone.ShowFootswitchPanel(_foot, page == "Footswitch");
+        }
         MainContent.Content = page switch
         {
             "Tuner" => (UserControl)_tuner,
             "Chord" => _chord,
             "Drum" => _drum,
-            "Footswitch" => _foot,
+            "Footswitch" => _tone,
             _ => _tone
         };
         PageTitleText.Text = page switch
