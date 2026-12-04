@@ -12,7 +12,7 @@ public static class EditingOperations
     public static int PasteEnd(Pattern p, BarClipboard clip, int first)
     {
         if(clip.Meter!=p.BeatsPerBar)throw new InvalidDataException("コピー元と現在の拍子が異なります。");
-        if(first<1||first+clip.Bars-1>64)throw new InvalidDataException("貼り付け先が64小節を超えます。");
+        if(first<1||first+clip.Bars-1>Pattern.MaxBars)throw new InvalidDataException($"貼り付け先が{Pattern.MaxBars}小節を超えます。");
         return first+clip.Bars-1;
     }
     public static void PasteBars(Pattern p, BarClipboard clip, int first)
@@ -27,7 +27,7 @@ public static class EditingOperations
         var moving=p.Notes.Where(n=>selected.Contains(n.Id)).ToArray();
         var occupied=p.Notes.Where(n=>!selected.Contains(n.Id)).Select(n=>(n.Instrument,n.Tick)).ToHashSet();
         if(moving.Any(n=>(int)n.Instrument+rowDelta<0||(int)n.Instrument+rowDelta>=InstrumentCatalog.Count))throw new InvalidDataException("移動先の楽器が範囲外です。");
-        if(delta%240!=0 || moving.Any(n=>(long)n.Tick+delta<0||(long)n.Tick+delta>=p.Length||occupied.Contains(((Instrument)((int)n.Instrument+rowDelta),n.Tick+delta))))throw new InvalidDataException("範囲外または他の音符と重なるため、移動できません。");
+        if(delta%GridTiming.Unit!=0 || moving.Any(n=>(long)n.Tick+delta<0||(long)n.Tick+delta>=p.Length||occupied.Contains(((Instrument)((int)n.Instrument+rowDelta),n.Tick+delta))))throw new InvalidDataException("範囲外または他の音符と重なるため、移動できません。");
         p.Notes=p.Notes.Select(n=>selected.Contains(n.Id)?n with { Tick=n.Tick+delta, Instrument=(Instrument)((int)n.Instrument+rowDelta) }:n).ToList();
     }
     public static Note[] CopyNotes(Pattern p,IReadOnlySet<Guid> selected)
@@ -40,7 +40,7 @@ public static class EditingOperations
     {
         if(notes.Count==0)return [];
         var added=notes.Select(n=>n with{Id=Guid.NewGuid(),Tick=checked(n.Tick+start)}).ToArray();
-        if(start<0||start%240!=0||added.Any(n=>n.Tick>=p.Length))throw new InvalidDataException("貼り付け先がパターンの範囲外です。");
+        if(start<0||start%GridTiming.Unit!=0||added.Any(n=>n.Tick>=p.Length))throw new InvalidDataException("貼り付け先がパターンの範囲外です。");
         var occupied=p.Notes.Select(n=>(n.Instrument,n.Tick)).ToHashSet();
         if(added.Any(n=>occupied.Contains((n.Instrument,n.Tick))))throw new InvalidDataException("貼り付け先に音符があります。空いている位置をクリックしてから貼り付けてください。");
         if(p.Notes.Count+added.Length>InstrumentCatalog.MaxNotes)throw new InvalidDataException("音符の上限を超えます。");
@@ -49,7 +49,7 @@ public static class EditingOperations
     public static void RepeatBars(Pattern p,BarClipboard clip,int first,int last)
     {
         if(clip.Meter!=p.BeatsPerBar||clip.Bars<1)throw new InvalidDataException("コピー元の拍子または小節数が不正です。");
-        if(first<1||last<first||last>64)throw new InvalidDataException("複製先は開始小節から64小節以内で指定してください。");
+        if(first<1||last<first||last>Pattern.MaxBars)throw new InvalidDataException($"複製先は開始小節から{Pattern.MaxBars}小節以内で指定してください。");
         int barTicks=p.BeatsPerBar*960,start=(first-1)*barTicks,end=last*barTicks,cycle=clip.Bars*barTicks;
         var notes=p.Notes.Where(n=>n.Tick<start||n.Tick>=end).ToList();
         for(int position=start;position<end;position+=cycle)

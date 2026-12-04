@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using DrumEditor.Domain;
 
@@ -26,8 +26,10 @@ public sealed class DrumAudio : IDisposable
     readonly DrumRenderSource source;
     readonly Thread worker;
     volatile bool quit, playing;
-    bool startRequested, stopRequested;
-    Instrument? preview;
+    bool startRequested, stopRequested, countInRequested;
+    int? requestedStartTick;
+    (Instrument Instrument, SampleKit? Kit)? preview;
+    SampleKit? requestedKit;
     IntPtr device;
     float volume = DeviceOutputStage.DefaultVolume;
     int disposed, underruns, buffersWritten;
@@ -36,9 +38,21 @@ public sealed class DrumAudio : IDisposable
     public bool Connected => Volatile.Read(ref device) != IntPtr.Zero && !quit;
     public int SampleRate => source.Rate;
     public bool Playing => playing;
+    public int CountInBeat => source.CountInBeat;
+    public string PhraseStatus => source.PhraseStatus;
     int loopStart,loopEnd;
     public void SetLoopRange(int startTick,int endTick){loopStart=startTick;loopEnd=endTick;}
-    public double Tick => loopStart + Volatile.Read(ref source.PositionFrames) * 960d * Bpm / (60 * source.Rate);
+    public double Tick
+    {
+        get
+        {
+            lock(gate)
+            {
+                if(startRequested && requestedStartTick is {} tick)return tick;
+                return source.PositionTick;
+            }
+        }
+    }
     public int Bpm = 40;
     public string Status { get; private set; } = "未接続";
     public int UnderrunCount => Volatile.Read(ref underruns);
@@ -54,20 +68,30 @@ public sealed class DrumAudio : IDisposable
         }
     }
 
-    string? publishedKey;long pendingRevision;
+    Pattern? publishedPattern;
+    int publishedLoopStart, publishedLoopEnd;
+    long pendingRevision;
     public bool WaitingForLoop => Playing && Volatile.Read(ref source.AppliedRevision)<pendingRevision;
     public void Publish(Pattern p)
     {
-        string key=System.Text.Json.JsonSerializer.Serialize(new{p.Bpm,p.BeatsPerBar,p.Bars,p.SwingPercent,p.Notes,loopStart,loopEnd});
-        if(key!=publishedKey){pendingRevision=source.Publish(p,loopStart,loopEnd>0?loopEnd:null);publishedKey=key;}else source.SetTrackVolumes(p); Bpm = p.Bpm;
+        if (publishedPattern == null || publishedLoopStart != loopStart || publishedLoopEnd != loopEnd ||
+            publishedPattern.Bpm != p.Bpm || publishedPattern.BeatsPerBar != p.BeatsPerBar ||
+            publishedPattern.Bars != p.Bars || !publishedPattern.Notes.SequenceEqual(p.Notes) || !PhraseArrangement.Same(publishedPattern.Phrases,p.Phrases))
+        {
+            pendingRevision = source.Publish(p, loopStart, loopEnd > 0 ? loopEnd : null);
+            publishedPattern = p.Copy();
+            publishedLoopStart = loopStart;
+            publishedLoopEnd = loopEnd;
+        }
+        else source.SetTrackVolumes(p);
+        Bpm = p.Bpm;
         source.EnabledMask = p.Tracks.Where(t => t.Enabled).Sum(t => 1 << (int)t.Instrument);
         source.Metronome = p.MetronomeEnabled;
     }
     public void SetTrackVolumes(Pattern p) => source.SetTrackVolumes(p);
     public void Solo(int mask) => source.SoloMask = mask;
-    /// <summary>Level of the drum tracks (0–1), on top of <see cref="Volume"/>.</summary>
+
     public float DrumGain { get => source.DrumGain; set => source.DrumGain = value; }
-    /// <summary>Level of the metronome click (0–1), on top of <see cref="Volume"/>.</summary>
     public float MetronomeGain { get => source.MetronomeGain; set => source.MetronomeGain = value; }
 
     public DrumAudio(SampleKit kit)
@@ -90,9 +114,14 @@ public sealed class DrumAudio : IDisposable
         }
     }
 
-    public void Play() { lock (gate) startRequested = true; }
-    public void Stop() { lock (gate) stopRequested = true; }
-    public void Preview(Instrument instrument) { lock (gate) preview = instrument; }
+    public void Play(bool countIn = false, int? startTick = null)
+    {
+        lock (gate) { countInRequested = countIn; requestedStartTick = startTick; startRequested = true; }
+    }
+    public void Seek(int tick) => Play(false,tick);
+    public void Stop() { lock (gate) { stopRequested = true; startRequested = false; } }
+    public void Preview(Instrument instrument, SampleKit? kit = null) { lock (gate) preview = (instrument, kit); }
+    public void SetKit(SampleKit kit) { lock (gate) requestedKit = kit; }
 
     void Run()
     {
@@ -127,9 +156,10 @@ public sealed class DrumAudio : IDisposable
                 long started = Stopwatch.GetTimestamp();
                 lock (gate)
                 {
-                    if (stopRequested) { source.FadeStop(); playing = false; stopRequested = false; startRequested = false; }
-                    if (startRequested) { source.Start(frame); playing = true; startRequested = false; }
-                    if (preview is { } instrument) { source.Preview(instrument); preview = null; }
+                    if (requestedKit is { } kit) { source.FadeStop(); source.SetKit(kit); requestedKit = null; }
+                    if (stopRequested) { source.FadeStop(); playing = false; stopRequested = false; }
+                    if (startRequested) { source.Start(frame, countInRequested, requestedStartTick); playing = true; startRequested = false; }
+                    if (preview is { } instrument) { source.Preview(instrument.Instrument, instrument.Kit); preview = null; }
                 }
                 Array.Clear(output); source.RenderAdd(output, frames, frame, playing);
                 stage.Process(output, frames, Volume);

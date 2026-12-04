@@ -1,4 +1,3 @@
-using System.ComponentModel;
 using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
@@ -24,23 +23,23 @@ public partial class DrumEditorView : UserControl
     string baseline;
     string audioError = "";
     bool refreshing, busy, preparingAudio, requestedPlay, syncingScroll;
-    // Reserved for a screenshot mode (suppresses dialogs); explicitly false so it does not warn as unassigned.
     readonly bool snapshot = false;
     readonly List<double> taps = [];
     double? lastTap;
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(33) };
-    readonly string kitDirectory = System.IO.Path.Combine(AppContext.BaseDirectory, "Assets", "Drums", "standard");
+
     Brush Accent => (Brush)FindResource("Accent");
     static Brush Brush(string color) => new SolidColorBrush((Color)ColorConverter.ConvertFromString(color));
-    bool IsPlaying => requestedPlay || audio?.Playing == true;
+    bool countInEnabled = true;
+    bool stopPending;
+    bool IsPlaying => !stopPending && (requestedPlay || audio?.Playing == true);
 
     public DrumEditorView()
     {
-        InitializeComponent(); baseline = P.EditFingerprint(); EditorTitle = "ドラム編集 · 音声修正版";
-        // Embedded editor: window size, title and lifetime belong to the unified shell.
+        InitializeComponent(); Division.ItemsSource=GridTiming.Labels; Tracks.Columns = InstrumentCatalog.Count; baseline = P.EditFingerprint();
         for (int meter = 3; meter <= 6; meter++)
         {
-            int value = meter; var button = new Button { Content = $"{meter}/4", Tag = meter, Width = 64 };
+            int value = meter; var button = new Button { Content = $"{meter}/4", Tag = meter, Width = 39, Height = 40, Padding = new Thickness(0), FontSize = 13, Margin = new Thickness(2, 0, 2, 0) };
             button.Click += (_, _) => ChangeMeter(value); Meters.Children.Add(button);
         }
         BuildNavigation();
@@ -51,6 +50,7 @@ public partial class DrumEditorView : UserControl
             if (existing != null) { SelectNote(existing.Id); return; }
             var note = new Note(Guid.NewGuid(), instrument, tick, 100); p.Notes.Add(note); SetSelected(note.Id);
         });
+        DrumGrid.DeleteNote += id => Change(p => p.Notes.RemoveAll(n => n.Id == id));
         DrumGrid.Select += SelectNote; VelocityGrid.Select += SelectNote;
         DrumGrid.Move += (id, tick) => Change(p =>
         {
@@ -67,7 +67,8 @@ public partial class DrumEditorView : UserControl
         timer.Tick += (_, _) =>
         {
             if (requestedPlay && (audio?.Playing == true || audio?.Connected != true)) requestedPlay = false;
-            foreach (var grid in Grids()) { grid.Playing = IsPlaying; grid.PlayTick = IsPlaying ? audio?.Tick ?? 0 : rangeLoop ? (loopFirst-1)*P.BeatsPerBar*960 : 0; grid.InvalidateVisual(); }
+            if(IsPlaying && !requestedPlay) playheadTick=(int)(audio?.Tick??playheadTick);
+            foreach (var grid in Grids()) { grid.Playing = IsPlaying; grid.PlayTick = playheadTick; grid.InvalidateVisual(); }
             UpdateTransport();
         };
         timer.Start();
@@ -91,6 +92,7 @@ public partial class DrumEditorView : UserControl
     void BuildContextMenu()
     {
         var menu = new ContextMenu();
+        AddNoteRollMenu(menu);
         void Item(string label, Action action) { var item = new MenuItem { Header = label }; item.Click += (_, _) => Safe(action); menu.Items.Add(item); }
         Item("選択音符を削除   Delete", Delete); Item("元に戻す   Ctrl+Z", Undo); Item("やり直し   Ctrl+Y", Redo);
         menu.Items.Add(new Separator());
@@ -100,7 +102,7 @@ public partial class DrumEditorView : UserControl
         Item("MIDIフォルダーから読み込み", () => OpenMidiFolder()); Item("書き出し（MIDI / WAV）", ChooseExport);
         menu.Items.Add(new Separator()); Item("音源を再読み込み", () => _ = PrepareAudio());
         AddAdvancedMenu(menu); AddPolishMenu(menu);
-        Item("操作ヘルプ", () => MessageBox.Show(Window.GetWindow(this), "空マス: 配置 / 音符クリック: 選択 / Delete: 削除\n上下左右ドラッグ: 移動\n下段の丸の上下ドラッグ: 強さ\n楽器名: 選択・試聴 / 番号: 有効切替 / S: Solo\nSpace: 再生・停止 / Esc: ドラッグ取消\nCtrl+Z/Y: Undo/Redo / Ctrl+S: 保存\nCtrl+O: 開く / Ctrl+A: 音符を全選択 / Ctrl+C・X・V: コピー・切り取り・貼り付け\n矢印キー: 選択音符を上下の楽器・左右の位置へ移動\n右クリック位置: 貼り付け先\nCtrl+I: MIDI読み込み / Ctrl+E: 書き出し形式選択\n再生中の配置変更は次のループで反映します。\n\n音源: Assets/Drums/standardのWAVを参照します。\nWAVを差し替えた後は停止し、音源を再読み込みしてください。", "ドラム編集の操作"));
+        Item("操作ヘルプ   F1", ShowShortcutHelp);
         DrumGrid.ContextMenu = menu; VelocityGrid.ContextMenu = menu; RollArea.ContextMenu = menu;
     }
     async Task PrepareAudio()
@@ -110,15 +112,28 @@ public partial class DrumEditorView : UserControl
         preparingAudio = true; audioError = ""; UpdateTransport();
         try
         {
-            var kit = await Task.Run(() => SampleKitLoader.Load(kitDirectory));
+            var selection = P.Copy();
+            var reloaded = new Dictionary<string, SampleKit>(StringComparer.Ordinal);
+            var kit = await Task.Run(() => ResolveKit(selection, reloaded));
+            loadedKits.Clear();
+            foreach (var entry in reloaded) loadedKits.Add(entry.Key, entry.Value);
+            preparedSelection = SelectionKey(selection);
+            if (audio?.Connected == true)
+            {
+                audio.SetKit(kit);
+                preparedKit = kit;
+                Hint.Text = "音源を再読み込みしました。";
+                return;
+            }
             var replacement = await Task.Run(() => new DrumAudio(kit));
             preparedKit=kit;var previous = audio; audio = replacement;
             audio.Volume = (float)(OutputVolume.Value / 100); audio.DrumGain = (float)drumVolume; audio.MetronomeGain = (float)metronomeVolume; ApplyLoopToAudio(); audio.Publish(P); audio.Solo(solo);
             if (previous != null) await Task.Run(previous.Dispose);
-            Hint.Text = "13音色のWAVを準備しました · 楽器名をクリックして試聴できます。";
+            Hint.Text = $"{InstrumentCatalog.Count}音色のWAVを準備しました · 楽器名をクリックして試聴できます。";
         }
         catch (Exception ex)
         {
+            preparedSelection ??= SelectionKey(P);
             audioError = ex.Message; Hint.Text = "音源準備に失敗: " + ex.Message;
             if (!snapshot) MessageBox.Show(Window.GetWindow(this), ex.Message + "\n配置と保存は続けられます。修正後に右クリックから音源を再読み込みしてください。", "音源・音声の準備", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
@@ -143,8 +158,8 @@ public partial class DrumEditorView : UserControl
         refreshing = true;
         try
         {
-            BpmBox.Text = P.Bpm.ToString(); BarsText.Text = P.Bars.ToString();
-            Division.SelectedIndex = P.GridDivision == 4 ? 0 : P.GridDivision == 8 ? 1 : 2;
+            BpmBox.Text = P.Bpm.ToString(); BarsBox.Text = P.Bars.ToString();
+            Division.SelectedIndex = Array.IndexOf(GridTiming.Divisions,P.GridDivision);
             Tracks.Children.Clear(); Labels.Children.Clear();
             foreach (var d in InstrumentCatalog.All)
             {
@@ -171,8 +186,8 @@ public partial class DrumEditorView : UserControl
                 var label = new Button { Content = InstrumentCatalog.Get(instrument).Name, Height = DrumGrid.RowHeight, FontSize = 18, Margin = new Thickness(0), HorizontalContentAlignment = HorizontalAlignment.Left, Padding = new Thickness(47, 0, 0, 0), BorderBrush = Brush("#2A2F37"), BorderThickness = new Thickness(0, 0, 0, 1), Foreground = instrument == P.SelectedInstrument ? Accent : Brush("#CDD2DA"), Background = Brush(instrument == P.SelectedInstrument ? "#32383F" : "#1B1F25") };
                 label.Click += (_, _) => SelectTrack(instrument); Labels.Children.Add(label);
             }
-            ApplyLoopToAudio();audio?.Publish(P); audio?.Solo(solo);
-            EditorTitle = $"{P.Name}{(P.EditFingerprint() != baseline ? " *" : "")} — ドラム編集 13 TRACKS";
+            ApplyLoopToAudio();SyncSelectedKit(); audio?.Publish(P); audio?.Solo(solo);
+            EditorTitle = $"{P.Name}{(polishDirty ? " *" : "")} — ドラム編集 {InstrumentCatalog.Count} TRACKS";
             EditorTitleChanged?.Invoke(EditorTitle);
             UpdateLayoutWidths();
         }
@@ -184,23 +199,34 @@ public partial class DrumEditorView : UserControl
     {
         if (BpmBox == null || BeatLights == null) return;
         bool stopped = !IsPlaying && !busy;
-        TapButton.IsEnabled = BpmBox.IsEnabled = stopped;
+        TapButton.IsEnabled = BpmBox.IsEnabled = BarsBox.IsEnabled = CountInButton.IsEnabled = stopped;
         MinusBpm.IsEnabled = stopped && P.Bpm > 1; PlusBpm.IsEnabled = stopped && P.Bpm < 300;
-        MinusBars.IsEnabled = stopped && P.Bars > 1; PlusBars.IsEnabled = stopped && P.Bars < 64;
-        PlayButton.IsEnabled = stopped && !preparingAudio && audio?.Connected == true;
+        MinusBars.IsEnabled = stopped && P.Bars > 1; PlusBars.IsEnabled = stopped && P.Bars < Pattern.MaxBars;
+        CountInButton.Background = countInEnabled ? Accent : Brush("#191D23");
+        CountInButton.Foreground = countInEnabled ? Brush("#09251C") : Brush("#CDD2DA");
+        CountInButton.ToolTip = countInEnabled ? "カウントイン：オン" : "カウントイン：オフ";
+        System.Windows.Automation.AutomationProperties.SetName(CountInButton, (string)CountInButton.ToolTip);
+        bool playing = IsPlaying;
+        PlayButton.IsEnabled = playing || (stopped && !preparingAudio && preparedKit != null && audio?.Connected == true);
+        PlayGlyph.Visibility = playing ? Visibility.Collapsed : Visibility.Visible;
+        StopGlyph.Visibility = playing ? Visibility.Visible : Visibility.Collapsed;
+        PlayButton.ToolTip = playing ? "停止 (Space)" : "再生 (Space)";
+        System.Windows.Automation.AutomationProperties.SetName(PlayButton, playing ? "停止" : "再生");
         foreach (Button button in Meters.Children) { button.IsEnabled = stopped; bool active = (int)button.Tag == P.BeatsPerBar; button.Background = active ? Accent : Brush("#191D23"); button.Foreground = active ? Brush("#09251C") : Brush("#CDD2DA"); }
-        int beat = (int)((audio?.Tick ?? 0) / 960) % P.BeatsPerBar;
-        if (BeatLights.Children.Count != P.BeatsPerBar) { BeatLights.Children.Clear(); for (int i = 0; i < P.BeatsPerBar; i++) BeatLights.Children.Add(new Ellipse { Width = 10, Height = 10, Margin = new Thickness(3), Fill = Brush("#2B3139") }); }
+        int count = audio?.CountInBeat ?? 0;
+        int beat = count > 0 ? count - 1 : (int)((audio?.Tick ?? 0) / 960) % P.BeatsPerBar;
+        if (BeatLights.Children.Count != P.BeatsPerBar) { BeatLights.Children.Clear(); for (int i = 0; i < P.BeatsPerBar; i++) BeatLights.Children.Add(new Ellipse { Width = 7, Height = 7, Margin = new Thickness(2), Fill = Brush("#2B3139") }); }
         for (int i = 0; i < BeatLights.Children.Count; i++) ((Ellipse)BeatLights.Children[i]).Fill = IsPlaying && i == beat ? Accent : Brush("#2B3139");
         MetroText.Foreground = P.MetronomeEnabled ? Accent : Brush("#7D8692");
         UpdateAdvancedTransport(stopped); UpdatePolishStatus();
-        Status.Text = preparingAudio ? "● WAV音源を準備中…" : $"● {audio?.Status ?? "音声：未接続"}    ● {(audio != null ? "WAV · 13音色 · 44.1kHz" : "音源：未準備")}    {(IsPlaying ? "再生中" : "停止")}    {P.Notes.Count}音 · 選択{selectedNotes.Count}音{(audio?.UnderrunCount > 0 ? $"    バッファ不足: {audio.UnderrunCount}回" : "")}{(audioError.Length > 0 ? "    音源再読込失敗: " + audioError : "")}";
+        UpdateEditToolbar();
+        Status.Text = preparingAudio ? "● WAV音源を準備中…" : $"● {audio?.Status ?? "音声：未接続"}    ● {(preparedKit != null ? $"WAV · {InstrumentCatalog.Count}音色 · 44.1kHz" : "音源：未準備")}    {(count > 0 ? $"カウントイン {count}/{P.BeatsPerBar}" : IsPlaying ? "再生中" : "停止")}    {P.Notes.Count}音 · 選択{selectedNotes.Count}音{(audio?.UnderrunCount > 0 ? $"    バッファ不足: {audio.UnderrunCount}回" : "")}{(audioError.Length > 0 ? "    音源エラー: " + audioError : "")}";
     }
     void LayoutChanged(object sender, SizeChangedEventArgs e) { if (DrumGrid != null && !refreshing) UpdateLayoutWidths(); }
     void UpdateLayoutWidths()
     {
         if (Scroller == null || CardScroller == null || DrumGrid == null) return;
-        Tracks.Width = Math.Max(2340, CardScroller.ActualWidth);
+        Tracks.Width = Math.Max(180 * InstrumentCatalog.Count, CardScroller.ActualWidth);
         double velocityHeight = Math.Max(80, VelocityScroller.ActualHeight);
         if(Math.Abs(VelocityGrid.VelocityDisplayHeight-velocityHeight)>.05){VelocityGrid.VelocityDisplayHeight=velocityHeight;VelocityGrid.Refresh();}
         double verticalBar=Scroller.ComputedVerticalScrollBarVisibility==Visibility.Visible?SystemParameters.VerticalScrollBarWidth:0;
@@ -208,8 +234,14 @@ public partial class DrumEditorView : UserControl
         double horizontalBar=Scroller.ComputedHorizontalScrollBarVisibility==Visibility.Visible?SystemParameters.HorizontalScrollBarHeight:0;
         // Match the note viewport so the last label has the same scroll limit.
         LabelScroller.Margin=new Thickness(0,0,0,horizontalBar);
-        double step = zoomPercent==0 ? Math.Max(.25, Math.Max(0, Scroller.ActualWidth - verticalBar - 1) / (P.Length / 240d)) : 30*zoomPercent/100d;
-        double rowHeight=Math.Clamp(Math.Max(0,Scroller.ActualHeight-horizontalBar-1)/DrumGrid.Rows.Length,32,48);
+        double step = zoomPercent==0 ? Math.Max(.01, Math.Max(0, Scroller.ActualWidth - verticalBar - 1) / (P.Length / 240d)) : 30*zoomPercent/100d;
+        double autoRowHeight = Math.Clamp(Math.Max(0, Scroller.ActualHeight - horizontalBar - 1) / DrumGrid.Rows.Length, 32, 48);
+        double rowHeight = expandedNotes ? expandedNoteRowHeight ?? autoRowHeight : autoRowHeight;
+        if(expandedNotes)
+        {
+            SmallerRowsButton.IsEnabled = rowHeight > 32;
+            LargerRowsButton.IsEnabled = rowHeight < 96;
+        }
         if(Math.Abs(DrumGrid.RowHeight-rowHeight)>.05){DrumGrid.RowHeight=rowHeight;DrumGrid.Refresh();foreach(Button label in Labels.Children)label.Height=rowHeight;}
         foreach (var grid in Grids()) if (Math.Abs(grid.Step - step) > .01) { grid.Step = step; grid.Refresh(); }
     }
@@ -230,7 +262,7 @@ public partial class DrumEditorView : UserControl
         if (VolumeText != null) VolumeText.Text = $"{e.NewValue:0}%";
         if (audio != null) audio.Volume = (float)(e.NewValue / 100);
     }
-    void SelectTrack(Instrument instrument) { SetSelected(null); Change(p => p.SelectedInstrument = instrument); audio?.Preview(instrument); }
+    void SelectTrack(Instrument instrument) { SetSelected(null); Change(p => p.SelectedInstrument = instrument); if (preparedKit != null) audio?.Preview(instrument); }
     void CommitBpm(object sender, RoutedEventArgs e)
     {
         if (refreshing || IsPlaying) return;
@@ -255,63 +287,132 @@ public partial class DrumEditorView : UserControl
     void ChangeMeter(int meter)
     {
         if (IsPlaying || meter == P.BeatsPerBar) return;
-        int old = P.BeatsPerBar, deleted = P.Notes.Count(n => n.Tick % (old * 960) >= meter * 960);
-        if (deleted > 0 && !Confirm($"{deleted}音を削除しますか？")) return;
+        int old = P.BeatsPerBar;
         Change(p => { p.Notes = p.Notes.Where(n => n.Tick % (old * 960) < meter * 960).Select(n => n with { Tick = Editor.RemapTick(n.Tick, old, meter) }).ToList(); p.BeatsPerBar = meter; });
     }
     void BarsMinus(object sender, RoutedEventArgs e) => ChangeBars(-1);
     void BarsPlus(object sender, RoutedEventArgs e) => ChangeBars(1);
-    void ChangeBars(int delta)
+    void ChangeBars(int delta) => SetBars(Math.Clamp(P.Bars + delta, 1, Pattern.MaxBars));
+    void BarsKey(object sender, KeyEventArgs e)
     {
-        if (IsPlaying) return;
-        int bars = Math.Clamp(P.Bars + delta, 1, 64), length = bars * P.BeatsPerBar * 960, deleted = P.Notes.Count(n => n.Tick >= length);
-        if (deleted > 0 && !Confirm($"末尾の{deleted}音を削除しますか？")) return;
+        if(e.Key != Key.Enter) return;
+        CommitBars(sender,e);
+        e.Handled=true;
+    }
+    void CommitBars(object sender, RoutedEventArgs e)
+    {
+        if(refreshing || IsPlaying || busy) return;
+        if(int.TryParse(BarsBox.Text, out int bars) && bars is >= 1 and <= Pattern.MaxBars)
+            SetBars(bars);
+        else
+            Hint.Text = $"小節数は1～{Pattern.MaxBars}の整数を指定してください。";
+        BarsBox.Text = P.Bars.ToString();
+    }
+    void SetBars(int bars)
+    {
+        if (IsPlaying || bars == P.Bars) return;
+        int length = bars * P.BeatsPerBar * 960;
         Change(p => { p.Bars = bars; p.Notes.RemoveAll(n => n.Tick >= length); });
     }
     void Metronome(object sender, RoutedEventArgs e) => Change(p => p.MetronomeEnabled = !p.MetronomeEnabled);
     void Fold(object sender, RoutedEventArgs e) => Change(p => p.Fold = !p.Fold);
-    void Play(object sender, RoutedEventArgs e)
+    void ToggleCountIn(object sender, RoutedEventArgs e)
     {
-        if (IsPlaying || preparingAudio || audio?.Connected != true) return;
-        Safe(()=>{CommitBpm(BpmBox, e); audio.Publish(P); audio.Play(); requestedPlay = true; UpdateTransport();});
+        countInEnabled = !countInEnabled;
+        UpdateTransport();
     }
-    void Stop(object sender, RoutedEventArgs e) { requestedPlay = false; audio?.Stop(); foreach (var grid in Grids()) { grid.PlayTick = rangeLoop ? (loopFirst-1)*P.BeatsPerBar*960 : 0; grid.Playing = rangeLoop; grid.InvalidateVisual(); } }
-    void DivisionChanged(object sender, SelectionChangedEventArgs e) { if (!refreshing && Division.SelectedIndex >= 0) Change(p => p.GridDivision = new[] { 4, 8, 16 }[Division.SelectedIndex]); }
+
+    void TogglePlayback(object sender, RoutedEventArgs e)
+    {
+        if (IsPlaying) Stop();
+        else Play(e);
+    }
+
+    void Play(RoutedEventArgs e)
+    {
+        if (IsPlaying || preparingAudio || preparedKit == null || audio?.Connected != true) return;
+        Safe(()=>{CommitBpm(BpmBox, e); audio.Publish(P); playheadTick=ClampPlayhead(playheadTick);stopPending=false;audio.Play(countInEnabled,playheadTick); requestedPlay = true; UpdateTransport();});
+    }
+    void Stop() { if(IsPlaying&&!requestedPlay)playheadTick=ClampPlayhead((int)(audio?.Tick??playheadTick));requestedPlay = false; stopPending=true;audio?.Stop(); foreach (var grid in Grids()) { grid.PlayTick = playheadTick; grid.Playing = false; grid.InvalidateVisual(); } UpdateTransport(); }
+    void DivisionChanged(object sender, SelectionChangedEventArgs e) { if (!refreshing && Division.SelectedIndex >= 0) Change(p => p.GridDivision = GridTiming.Divisions[Division.SelectedIndex]); }
     void Clear(object sender, RoutedEventArgs e) => Safe(()=>TargetedEdit(false));
     void Randomize(object sender, RoutedEventArgs e)
     {
         Safe(()=>TargetedEdit(true));
     }
+    void ChooseInputTool(object sender, RoutedEventArgs e) => SetEditTool(Controls.DrumGrid.EditTool.Input);
+    void ChooseSelectTool(object sender, RoutedEventArgs e) => SetEditTool(Controls.DrumGrid.EditTool.RangeSelection);
+    void ChooseDeleteTool(object sender, RoutedEventArgs e)
+    {
+        if (busy) return;
+        if (DrumGrid.Tool == Controls.DrumGrid.EditTool.RangeSelection)
+        {
+            Safe(Delete);
+            DrumGrid.Focus();
+            return;
+        }
+        SetEditTool(Controls.DrumGrid.EditTool.Delete);
+    }
+
+    void SetEditTool(Controls.DrumGrid.EditTool tool)
+    {
+        DrumGrid.Cancel();
+        DrumGrid.Tool = tool;
+        UpdateEditToolbar();
+        DrumGrid.Focus();
+    }
+
+    void UpdateEditToolbar()
+    {
+        void StyleTool(Button button, Controls.DrumGrid.EditTool tool)
+        {
+            bool active = DrumGrid.Tool == tool;
+            button.Background = active ? Accent : Brush("#202329");
+            button.Foreground = active ? Brush("#09251C") : Brush("#CDD2DA");
+            button.IsEnabled = !busy;
+        }
+        StyleTool(InputTool, Controls.DrumGrid.EditTool.Input);
+        StyleTool(SelectTool, Controls.DrumGrid.EditTool.RangeSelection);
+        StyleTool(DeleteTool, Controls.DrumGrid.EditTool.Delete);
+        bool rangeSelection = DrumGrid.Tool == Controls.DrumGrid.EditTool.RangeSelection;
+        DeleteTool.Content = rangeSelection ? "範囲削除" : "削除";
+        DeleteTool.ToolTip = rangeSelection ? "選択した音符をまとめて削除 (Delete)" : "グリッドでクリックした音符を削除 (D)";
+        DeleteTool.IsEnabled = !busy && (!rangeSelection || selectedNotes.Count > 0);
+        EditToolHint.Text = DrumGrid.Tool switch
+        {
+            Controls.DrumGrid.EditTool.RangeSelection => selectedNotes.Count == 0
+                ? "ドラッグで範囲選択"
+                : $"{selectedNotes.Count}音を選択中 · 範囲削除で一括削除",
+            Controls.DrumGrid.EditTool.Delete => "クリックした音符を削除",
+            _ => "クリックで入力"
+        };
+    }
     void Delete() { if(selectedNotes.Count>0){var ids=selectedNotes.ToHashSet();Change(p=>p.Notes.RemoveAll(n=>ids.Contains(n.Id)));SetSelected(null);Refresh();} }
-    void Undo() { if (IsPlaying && editor.UndoChangesTiming) { Hint.Text = "テンポ・拍子・小節のUndoは停止後に操作してください。"; return; } bool timing=editor.UndoChangesTiming;editor.Undo();if(timing)ResetRange();PruneSelection();Refresh(); }
-    void Redo() { if (IsPlaying && editor.RedoChangesTiming) { Hint.Text = "テンポ・拍子・小節のRedoは停止後に操作してください。"; return; } bool timing=editor.RedoChangesTiming;editor.Redo();if(timing)ResetRange();PruneSelection();Refresh(); }
+    void Undo() { if (IsPlaying && (editor.UndoChangesTiming || editor.UndoChangesKit)) { Hint.Text = "テンポ・拍子・小節・音源のUndoは停止後に操作してください。"; return; } bool timing=editor.UndoChangesTiming;editor.Undo();if(timing)ResetRange();PruneSelection();Refresh(); }
+    void Redo() { if (IsPlaying && (editor.RedoChangesTiming || editor.RedoChangesKit)) { Hint.Text = "テンポ・拍子・小節・音源のRedoは停止後に操作してください。"; return; } bool timing=editor.RedoChangesTiming;editor.Redo();if(timing)ResetRange();PruneSelection();Refresh(); }
     async Task<bool> Save(bool asNew)
     {
         if (busy) return false;
         string? target = path;
-        if (asNew || target == null) { var dialog = new SaveFileDialog { Title = "JSON version 5で保存（旧版アプリでは開けません）", Filter = "ドラムパターン|*.drum.json", FileName = suggestedSaveName ?? P.Name + ".drum.json" }; if (dialog.ShowDialog(Window.GetWindow(this)) != true) return false; target = dialog.FileName; }
+        if (asNew || target == null) { var dialog = new SaveFileDialog { Title = "JSON version 14で保存（旧版アプリでは開けません）", Filter = "ドラムパターン|*.drum.json", FileName = suggestedSaveName ?? P.Name + ".drum.json" }; if (dialog.ShowDialog(Window.GetWindow(this)) != true) return false; target = dialog.FileName; }
         var data = P.Copy(); busy = true; UpdateTransport();
-        try { await Task.Run(() => PatternStore.Save(target, data)); path = target; suggestedSaveName = null; baseline = data.EditFingerprint(); DiscardRecovery();Refresh(); return true; }
+        try { await Task.Run(() => PatternStore.Save(target, data)); path = target; suggestedSaveName = null; baseline = data.EditFingerprint(); Refresh(); return true; }
         catch (Exception ex) { MessageBox.Show(Window.GetWindow(this), ex.Message, "保存失敗"); return false; }
         finally { busy = false; UpdateTransport(); }
     }
-    async Task<bool> MayDiscard()
+    bool ConfirmDiscard() => P.EditFingerprint() == baseline ||
+        Confirm("未保存の変更を破棄して続けますか？");
+    void NewPattern(bool demo)
     {
-        if (P.EditFingerprint() == baseline) return true;
-        var result = MessageBox.Show(Window.GetWindow(this), "変更を保存しますか？\nはい: 保存 / いいえ: 破棄 / キャンセル: 戻る", "未保存の変更", MessageBoxButton.YesNoCancel);
-        if(result==MessageBoxResult.No){DiscardRecovery();return true;}return result == MessageBoxResult.Yes && await Save(false);
-    }
-    async void NewPattern(bool demo)
-    {
-        if (busy || IsPlaying) { MessageBox.Show(Window.GetWindow(this), "新規・デモを開く前に停止してください。"); return; }
-        if (!await MayDiscard()) return;
-        DiscardRecovery();ResetRange();editor.Load(demo ? InstrumentCatalog.CreateDemo() : new Pattern()); solo = 0; path = suggestedSaveName = null; SetSelected(null); baseline = demo ? "" : P.EditFingerprint(); Refresh();
+        if (busy || preparingAudio || IsPlaying) { MessageBox.Show(Window.GetWindow(this), "新規・デモを開く前に停止してください。"); return; }
+        if (!ConfirmDiscard()) return;
+        ResetRange();editor.Load(demo ? InstrumentCatalog.CreateDemo() : new Pattern()); solo = 0; path = suggestedSaveName = null; SetSelected(null); baseline = demo ? "" : P.EditFingerprint(); Refresh();
     }
     async void Open(bool midi)
     {
         if (busy) return;
         if (IsPlaying) { MessageBox.Show(Window.GetWindow(this), "読み込み前に再生を停止してください。"); return; }
-        if (!await MayDiscard()) return;
+        if (!ConfirmDiscard()) return;
         var dialog = new OpenFileDialog { Filter = midi ? "MIDI|*.mid;*.midi" : "ドラムパターン|*.drum.json;*.json" };
         if (dialog.ShowDialog(Window.GetWindow(this)) != true) return;
         await LoadFile(dialog.FileName, midi);
@@ -323,9 +424,9 @@ public partial class DrumEditorView : UserControl
         {
             Pattern loaded; bool migrated = false;
             if (midi) { var result = await Task.Run(() => MidiCodec.Load(fileName)); loaded = result.Pattern; if (!Confirm(result.Report)) return; }
-            else { var result = await Task.Run(() => PatternStore.LoadWithMetadata(fileName)); loaded = result.Pattern; migrated = result.Migrated; }
-            DiscardRecovery();ResetRange();editor.Load(loaded); solo = 0; path = midi || migrated ? null : fileName; baseline = midi || migrated ? "" : P.EditFingerprint(); SetSelected(null);
-            if (migrated) { suggestedSaveName = System.IO.Path.GetFileNameWithoutExtension(System.IO.Path.GetFileNameWithoutExtension(fileName)) + "-v5.drum.json"; Hint.Text = "旧版をversion 5へ移行しました。旧アプリでは開けないため、新しい名前で保存してください。"; }
+            else { var result = await Task.Run(() => PatternStore.LoadWithMetadata(fileName)); loaded = result.Pattern; migrated = result.Migrated; if(result.RemovedSwing && !Confirm("旧版のSwingを解除し、均等な刻みで読み込みます。音符ごとの微調整は保持します。続けますか？")) return; }
+            ResetRange();editor.Load(loaded); solo = 0; path = midi || migrated ? null : fileName; baseline = midi || migrated ? "" : P.EditFingerprint(); SetSelected(null);
+            if (migrated) { suggestedSaveName = System.IO.Path.GetFileNameWithoutExtension(System.IO.Path.GetFileNameWithoutExtension(fileName)) + "-v14.drum.json"; Hint.Text = "旧版をversion 14へ移行しました。旧アプリでは開けないため、新しい名前で保存してください。"; }
             else suggestedSaveName = null;
             Refresh();
         }
@@ -358,7 +459,7 @@ public partial class DrumEditorView : UserControl
     {
         if (busy) return;
         if (IsPlaying) { MessageBox.Show(Window.GetWindow(this), "読み込み前に再生を停止してください。"); return; }
-        if (!await MayDiscard()) return;
+        if (!ConfirmDiscard()) return;
         string? directory = SelectMidiFolder(); if (directory == null) return;
         MidiFolderEntry[] entries;
         busy = true; IsEnabled = false; UpdateTransport();
@@ -378,14 +479,91 @@ public partial class DrumEditorView : UserControl
         if (System.IO.File.Exists(dialog.SelectedPath) && !Confirm("同じ名前のMIDIがあります。上書きしますか？")) return;
         await ExportMidiTo(dialog.SelectedPath!);
     }
+    void ShowShortcutHelp()
+    {
+        MessageBox.Show(Window.GetWindow(this), """
+            編集
+            I：入力　S：範囲選択　D：クリック削除モード
+            Delete：選択した音符を削除　矢印：選択した音符を移動
+            Ctrl＋A/C/X/V：全選択／コピー／切り取り／貼り付け
+            Ctrl＋Z/Y：元に戻す／やり直し
+            拍見出し：クリックで編集位置、ダブルクリックで小節選択
+            Shift＋クリック：範囲選択　Ctrl＋クリック：小節の個別選択
+            音符を右クリック：強さ・発音タイミング、マス内連打
+
+            再生
+            Space：再生・停止　C：カウントイン　L：範囲ループ
+            R：曲の先頭　B/N：前／次の小節　Home/End：先頭／最後の小節
+
+            表示・設定
+            Z：音符画面の拡大・復元　＋/−：横ズーム　0：全体表示
+            P：プリセット　K：キット　F：フレーズ　F1：このヘルプ
+            Esc：拡大表示を解除、またはドラッグ・選択を取り消す
+
+            ファイル
+            Ctrl＋N/O：新規／開く　Ctrl＋I/E：MIDI読み込み／書き出し
+            Ctrl＋S：保存　Ctrl＋Shift＋S：名前を付けて保存
+            """, "ドラム編集のショートカット");
+    }
+
+    bool TryEditorShortcut(KeyEventArgs e)
+    {
+        var modifiers = Keyboard.Modifiers;
+        bool shiftedPlus = modifiers == ModifierKeys.Shift && e.Key == Key.OemPlus;
+        if((modifiers != ModifierKeys.None && !shiftedPlus) || Keyboard.FocusedElement is ComboBox)
+            return false;
+
+        Action? action = e.Key switch
+        {
+            Key.I => () => SetEditTool(Controls.DrumGrid.EditTool.Input),
+            Key.S => () => SetEditTool(Controls.DrumGrid.EditTool.RangeSelection),
+            Key.D => () => SetEditTool(Controls.DrumGrid.EditTool.Delete),
+            Key.C => () => ToggleCountIn(this, e),
+            Key.R => ReturnToSongStart,
+            Key.L => () => { if(RangeLoopButton.IsEnabled) RangeLoopClick(this, e); },
+            Key.Z => () => SetExpandedNotes(!expandedNotes),
+            Key.OemPlus or Key.Add => () => ZoomAt(1),
+            Key.OemMinus or Key.Subtract => () => ZoomAt(-1),
+            Key.D0 or Key.NumPad0 => () => SetZoom(0),
+            Key.P => Presets,
+            Key.K => EditGenreKit,
+            Key.F => EditPhrases,
+            _ => null
+        };
+        if(action == null) return false;
+        if(!e.IsRepeat || e.Key is Key.OemPlus or Key.Add or Key.OemMinus or Key.Subtract)
+            Safe(action);
+        return true;
+    }
+
     void Keys(object sender, KeyEventArgs e)
     {
         if (busy) return;
+        if (e.Key == Key.Escape && expandedNotes) { SetExpandedNotes(false); e.Handled = true; return; }
         if (e.Key == Key.Escape) { DrumGrid.Cancel(); VelocityGrid.Cancel(); SetSelected(null); if(!IsPlaying)ResetRange();Refresh();return; }
+        if(e.Key == Key.F1 && Keyboard.Modifiers == ModifierKeys.None)
+        {
+            if(!e.IsRepeat) ShowShortcutHelp();
+            e.Handled = true;
+            return;
+        }
         if (e.OriginalSource is TextBox) return;
+        if(TryEditorShortcut(e)) { e.Handled = true; return; }
         if(e.Key is Key.Left or Key.Right or Key.Up or Key.Down && Keyboard.FocusedElement is Slider or ComboBox)return;
+        if(Keyboard.Modifiers == ModifierKeys.None && e.Key is Key.B or Key.N or Key.Home or Key.End)
+        {
+            switch(e.Key)
+            {
+                case Key.B: MovePlayheadByBar(-1); break;
+                case Key.N: MovePlayheadByBar(1); break;
+                case Key.Home: SeekPlayheadAndReveal(rangeLoop ? (loopFirst - 1) * P.BeatsPerBar * 960 : 0); break;
+                case Key.End: SeekPlayheadAndReveal(((rangeLoop ? loopLast : P.Bars) - 1) * P.BeatsPerBar * 960); break;
+            }
+            e.Handled = true;
+            return;
+        }
         bool ctrl = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
-        Safe(() => { if (ctrl) { switch (e.Key) { case Key.A: SelectAllNotes(); break; case Key.C: CopySelectedNotes(); break; case Key.X: CopySelectedNotes(true); break; case Key.V: PasteSelectedNotes(); break; case Key.Z: Undo(); break; case Key.Y: Redo(); break; case Key.S: _ = Save((Keyboard.Modifiers & ModifierKeys.Shift) != 0); break; case Key.O: Open(false); break; case Key.I: OpenMidiFolder(); break; case Key.E: ChooseExport(); break; default: return; } e.Handled = true; } else if (e.Key == Key.Space) { if (IsPlaying) Stop(this, e); else Play(this, e); e.Handled = true; } else if(e.Key is Key.Left or Key.Right or Key.Up or Key.Down){MoveSelectedNotes(e.Key==Key.Left? -3840/P.GridDivision:e.Key==Key.Right?3840/P.GridDivision:0,e.Key==Key.Up?-1:e.Key==Key.Down?1:0);e.Handled=true;} else if (e.Key == Key.Delete) { Delete(); e.Handled = true; } });
+        Safe(() => { if (ctrl) { switch (e.Key) { case Key.A: SelectAllNotes(); break; case Key.C: CopySelectedNotes(); break; case Key.X: CopySelectedNotes(true); break; case Key.V: PasteSelectedNotes(); break; case Key.Z: Undo(); break; case Key.Y: Redo(); break; case Key.S: _ = Save((Keyboard.Modifiers & ModifierKeys.Shift) != 0); break; case Key.N: if(!e.IsRepeat) NewPattern(false); break; case Key.O: Open(false); break; case Key.I: OpenMidiFolder(); break; case Key.E: ChooseExport(); break; default: return; } e.Handled = true; } else if (e.Key == Key.Space) { TogglePlayback(this, e); e.Handled = true; } else if(e.Key is Key.Left or Key.Right or Key.Up or Key.Down){MoveSelectedNotes(e.Key==Key.Left? -GridTiming.Step(P.GridDivision):e.Key==Key.Right?GridTiming.Step(P.GridDivision):0,e.Key==Key.Up?-1:e.Key==Key.Down?1:0);e.Handled=true;} else if (e.Key == Key.Delete) { Delete(); e.Handled = true; } });
     }
     public string EditorTitle { get; private set; } = "ドラム編集";
     public event Action<string>? NavigationRequested;
@@ -458,16 +636,22 @@ public partial class DrumEditorView : UserControl
         if (audio?.Connected != true) return null;
         if (IsPlaying)
         {
-            Stop(this, new RoutedEventArgs());
+            Stop();
             if (!await WaitUntil(() => audio.Playing == false, 1000)) return null;
         }
-        Play(this, new RoutedEventArgs());
+        if (preparedKit == null) return null;
+        audio.Publish(P);
+        playheadTick = ClampPlayhead(rangeLoop ? (loopFirst - 1) * P.BeatsPerBar * 960 : 0);
+        stopPending = false;
+        audio.Play(false, playheadTick);
+        requestedPlay = true;
+        UpdateTransport();
         if (!await WaitUntil(() => audio.Playing, 2000)) return null;
         return Stopwatch.GetTimestamp();
     }
 
     /// <summary>Stops playback started by <see cref="StartTransportAsync"/> (or by the editor).</summary>
-    public void StopTransport() { if (IsPlaying) Stop(this, new RoutedEventArgs()); }
+    public void StopTransport() { if (IsPlaying) Stop(); }
 
     static async Task<bool> WaitUntil(Func<bool> condition, int timeoutMilliseconds)
     {
@@ -480,11 +664,7 @@ public partial class DrumEditorView : UserControl
         return true;
     }
 
-    public async Task<bool> CanCloseAsync()
-    {
-        if (busy || preparingAudio) return false;
-        return await MayDiscard();
-    }
+    public Task<bool> CanCloseAsync() => Task.FromResult(!busy && !preparingAudio);
 
     private bool disposed;
     public void Dispose()
@@ -492,7 +672,6 @@ public partial class DrumEditorView : UserControl
         if (disposed) return;
         disposed = true;
         SaveUiPreferences();
-        ShutdownPolish();
         timer.Stop();
         audio?.Dispose();
         DisposeTrackpad();
