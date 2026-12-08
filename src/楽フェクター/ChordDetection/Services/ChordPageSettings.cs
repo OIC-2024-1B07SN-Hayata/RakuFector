@@ -30,6 +30,21 @@ public sealed record ChordPageSettings
     /// <summary>Height of the fretboard in the panel (changed by dragging the panel's top edge); 0 = default.</summary>
     public double FretboardHeight { get; init; }
 
+    /// <summary>Reference pitch (基準ピッチ) in Hz; the analysis pitches other values to 440 Hz.</summary>
+    public int TuningHz { get; init; } = 440;
+
+    /// <summary>検出の感度: "Strict", "Normal" (default) or "Loose" (<see cref="ChordDetection.Core.DetectionSensitivity"/>).</summary>
+    public string? Sensitivity { get; init; }
+
+    /// <summary>判定方式 (<see cref="ChordDetection.Core.DetectionPipeline"/> name); null = ストロークごと.</summary>
+    public string? Pipeline { get; init; }
+
+    /// <summary>コード名の表し方: "Standard" (default; 7th, sus4 … shown) or "TriadWithBass" (三和音と分数コード).</summary>
+    public string? ChordNameStyle { get; init; }
+
+    /// <summary>切り替えの速さ (拍ごと): "Slow", "Normal" (default) or "Fast"; "Default" from earlier builds reads as Normal (<see cref="ChordDetection.Core.Beats.ChangeSpeed"/>).</summary>
+    public string? ChangeSpeed { get; init; }
+
     // Written by earlier versions (コードの表示 with three choices, a check box for the minor base): read only.
     [JsonPropertyName("LabelMode"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? LegacyLabelMode { get; init; }

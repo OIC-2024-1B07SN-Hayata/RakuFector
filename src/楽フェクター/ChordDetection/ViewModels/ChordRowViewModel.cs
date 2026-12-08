@@ -2,6 +2,12 @@ using ChordDetection.Core.Chords;
 
 namespace ChordDetection.App.ViewModels;
 
+/// <summary>How sure the classifier is about a chord (正確さ), in three steps.</summary>
+public enum ConfidenceLevel { High, Mid, Low }
+
+/// <summary>Another reading of a chord shown as a chip under it, e.g. "Gmaj7" "21%".</summary>
+public sealed record ChordAlternative(string Name, string PercentText);
+
 /// <summary>One chord in the timeline.</summary>
 public sealed class ChordRowViewModel
 {
@@ -10,8 +16,16 @@ public sealed class ChordRowViewModel
     /// <param name="degree">Degree shown below the name, e.g. "♭Ⅶ" (ディグリーを表示); empty otherwise.</param>
     /// <param name="shape">Shape to fret with the capo, e.g. "G"; null without a capo.</param>
     /// <param name="pixelsPerSecond">Timeline scale (タイムラインの幅).</param>
-    public ChordRowViewModel(DisplayedChord chord, string name, string degree, string? shape, string notes, double pixelsPerSecond)
+    /// <param name="alternatives">Other readings (候補), most probable first; shown under a doubtful chord.</param>
+    public ChordRowViewModel(DisplayedChord chord, string name, string degree, string? shape, string notes, double pixelsPerSecond,
+        IReadOnlyList<ChordAlternative>? alternatives = null)
     {
+        Confidence = chord.Chord.Confidence;
+        ConfidenceLevel = Confidence is not { } c || c >= ChordConfidence.High ? ConfidenceLevel.High
+            : c >= ChordConfidence.Low ? ConfidenceLevel.Mid
+            : ConfidenceLevel.Low;
+        Alternatives = alternatives ?? [];
+        ShapeLabel = shape is null ? "" : $"({shape})";
         PixelsPerSecond = pixelsPerSecond;
         StartSeconds = chord.StartSeconds;
         EndSeconds = chord.EndSeconds;
@@ -19,7 +33,8 @@ public sealed class ChordRowViewModel
         Degree = degree;
         ShapeText = shape is null ? "" : $"押さえる形 {shape}";
         Notes = notes;
-        Color = RootColor(chord.Chord);
+        // Only the background fades with the confidence; the text stays white.
+        Color = Faded(RootColor(chord.Chord), ConfidenceLevel);
     }
 
     /// <summary>Timeline scale the row was laid out with.</summary>
@@ -29,6 +44,26 @@ public sealed class ChordRowViewModel
     public double EndSeconds { get; }
     /// <summary>Sounding chord name.</summary>
     public string Name { get; }
+
+    /// <summary>Confidence 0–1 (正確さ / 確からしさ); null when unknown.</summary>
+    public double? Confidence { get; }
+
+    public ConfidenceLevel ConfidenceLevel { get; }
+
+    /// <summary>True below <see cref="ChordConfidence.High"/>: the % and the candidates are shown under the block.</summary>
+    public bool ShowConfidence => ConfidenceLevel != ConfidenceLevel.High;
+
+    /// <summary>True below <see cref="ChordConfidence.Low"/>: dashed outline and "?".</summary>
+    public bool IsLowConfidence => ConfidenceLevel == ConfidenceLevel.Low;
+
+    /// <summary>"58%" under the block; empty when unknown.</summary>
+    public string PercentText => Confidence is { } c ? $"{c * 100:0}%" : "";
+
+    /// <summary>Other readings shown as chips under a doubtful block.</summary>
+    public IReadOnlyList<ChordAlternative> Alternatives { get; }
+
+    /// <summary>"(G)": the shape to fret with a capo, after the name; empty without.</summary>
+    public string ShapeLabel { get; }
 
     /// <summary>Degree below the name, e.g. "Ⅵm"; empty when not shown.</summary>
     public string Degree { get; }
@@ -72,6 +107,42 @@ public sealed class ChordRowViewModel
         double hue = (chord.Root * 7 % 12) * 30.0;
         double lightness = chord.Type!.Intervals.Contains(3) ? 0.40 : 0.48; // minor-ish chords darker
         return HslToHex(hue, 0.55, lightness);
+    }
+
+    /// <summary>Dark neutral that doubtful chords fade towards (white text stays readable on it).</summary>
+    private const string FadeTarget = "#1B2230";
+
+    /// <summary>Background of a chord at <paramref name="level"/>: only the colour fades, never the text.</summary>
+    private static string Faded(string color, ConfidenceLevel level) => level switch
+    {
+        ConfidenceLevel.Mid => Mix(color, FadeTarget, 0.45),
+        ConfidenceLevel.Low => Mix(color, FadeTarget, 0.65),
+        _ => color,
+    };
+
+    /// <summary>Sample colour of the legend under the timeline (a green chord).</summary>
+    private static readonly string LegendSample = HslToHex(120, 0.55, 0.40);
+
+    /// <summary>Legend swatches (正確さ 70%以上 / 40〜70% / 40%未満), faded exactly like the chord blocks.</summary>
+    public static System.Windows.Media.Brush LegendHigh { get; } = Swatch(ConfidenceLevel.High);
+    public static System.Windows.Media.Brush LegendMid { get; } = Swatch(ConfidenceLevel.Mid);
+    public static System.Windows.Media.Brush LegendLow { get; } = Swatch(ConfidenceLevel.Low);
+
+    private static System.Windows.Media.Brush Swatch(ConfidenceLevel level)
+    {
+        var color = (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(Faded(LegendSample, level));
+        var brush = new System.Windows.Media.SolidColorBrush(color);
+        brush.Freeze();
+        return brush;
+    }
+
+    /// <summary>Moves colour <paramref name="from"/> towards <paramref name="to"/> by <paramref name="amount"/> (0–1).</summary>
+    private static string Mix(string from, string to, double amount)
+    {
+        static int Channel(string hex, int i) => Convert.ToInt32(hex.Substring(1 + 2 * i, 2), 16);
+        var mixed = Enumerable.Range(0, 3)
+            .Select(i => (int)Math.Round(Channel(from, i) + (Channel(to, i) - Channel(from, i)) * amount));
+        return "#" + string.Concat(mixed.Select(v => v.ToString("X2")));
     }
 
     private static string HslToHex(double h, double s, double l)

@@ -14,6 +14,15 @@ public sealed record ChordResult(int Root, ChordType? Type, int? Bass, double Sc
 
     public bool IsNoChord => Type is null;
 
+    /// <summary>
+    /// Confidence (確からしさ) 0–1 from the classifier's softmax, lowered when the runner-up is close.
+    /// Null when unknown (parsed names, chords chosen by the user).
+    /// </summary>
+    public double? Confidence { get; init; }
+
+    /// <summary>Likely readings, most probable first; the first one is this chord. Empty when unknown.</summary>
+    public IReadOnlyList<ChordCandidate> Candidates { get; init; } = [];
+
     /// <summary>True when the lowest note is not the root (an inversion / slash chord).</summary>
     public bool IsInversion => !IsNoChord && Bass is { } b && b != Root;
 

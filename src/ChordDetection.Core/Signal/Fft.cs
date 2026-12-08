@@ -1,7 +1,7 @@
-namespace ChordDetection.Infrastructure.Separation;
+namespace ChordDetection.Core.Signal;
 
 /// <summary>Iterative radix-2 complex FFT (size must be a power of two). Not normalised in either direction.</summary>
-internal sealed class Fft
+public sealed class Fft
 {
     private readonly int _size;
     private readonly int[] _bitReverse;

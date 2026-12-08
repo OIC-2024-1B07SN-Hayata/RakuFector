@@ -193,12 +193,17 @@ public sealed class NoteDecoder
         return result;
     }
 
+    /// <summary>
+    /// Pitch bins kept by the frequency limits: <c>Min</c> inclusive, <c>Max</c> exclusive (0 and 88 without limits).
+    /// Other stages reading the model output directly use the same range (see <see cref="Chords.ActivationEvidence"/>).
+    /// </summary>
+    public (int Min, int Max) PitchBinRange =>
+        (_options.MinFrequencyHz is { } minHz ? Math.Max(0, HzToBin(minHz)) : 0,
+         _options.MaxFrequencyHz is { } maxHz ? Math.Min(Bins, HzToBin(maxHz)) : Bins);
+
     private void ConstrainFrequency(double[] onsets, double[] frames, int n)
     {
-        int minIdx = 0;
-        int maxIdx = Bins;
-        if (_options.MinFrequencyHz is { } minHz) minIdx = HzToBin(minHz);
-        if (_options.MaxFrequencyHz is { } maxHz) maxIdx = HzToBin(maxHz);
+        var (minIdx, maxIdx) = PitchBinRange;
         if (minIdx <= 0 && maxIdx >= Bins) return;
 
         for (int t = 0; t < n; t++)

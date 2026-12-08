@@ -5,7 +5,9 @@ using System.IO;
 using System.Windows.Threading;
 using ChordDetection.App.Services;
 using ChordDetection.Core;
+using ChordDetection.Core.Beats;
 using ChordDetection.Core.Chords;
+using ChordDetection.Core.Diagnostics;
 using ChordDetection.Core.Keys;
 using ChordDetection.Core.Models;
 using ChordDetection.Core.Music;
@@ -67,19 +69,46 @@ public sealed record DetectedNoteChip(string Name, bool IsChordTone);
 /// <summary>A second mark on the timeline ruler.</summary>
 public sealed record TimelineTick(double Left, string Label);
 
+/// <summary>Reference pitch (A4) the instrument is tuned to, e.g. 442 Hz.</summary>
+public sealed record TuningOption(int Hz, string Label);
+
+/// <summary>Choice of 検出の感度 in 設定.</summary>
+public sealed record SensitivityOption(DetectionSensitivity Sensitivity, string Label, string Description);
+
+/// <summary>判定方式 offered in the settings.</summary>
+public sealed record PipelineOption(DetectionPipeline Pipeline, string Label, string Description);
+
+/// <summary>切り替えの速さ (拍ごと only): a preset of <see cref="ChangeSpeed"/>.</summary>
+public sealed record ChangeSpeedOption(ChangeSpeed Speed, string Label, string Description);
+
+/// <summary>How chord names are shown (コード名の表し方).</summary>
+public enum ChordNameStyle
+{
+    /// <summary>Major / minor / 5 plus 7th, sus4 and the other <see cref="ChordDetectionViewModel"/> AlsoShownTypes, no slash bass.</summary>
+    Standard,
+
+    /// <summary>Major / minor triads only, with the bass as a slash when it is not the root (D/A).</summary>
+    TriadWithBass,
+}
+
+public sealed record ChordNameStyleOption(ChordNameStyle Style, string Label, string Description);
+
 /// <summary>
 /// Stage 8: record or open an audio file (WAV / MP3 …) → analyse in the background → show the chords.
 /// Changing the display level only re-runs <see cref="ChordSimplifier"/> (no re-analysis).
 /// </summary>
 public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposable
 {
-    private readonly ChordDetectionService _service;
-    private readonly ChordDetectionService _toneShapedService;
+    /// <summary>One detection service per 検出の感度 (they share the pitch model).</summary>
+    private readonly IReadOnlyDictionary<DetectionSensitivity, ChordDetectionService> _services;
+    private readonly IReadOnlyDictionary<DetectionSensitivity, ChordDetectionService>? _beatServices; // 判定方式「拍ごと」
     private readonly ChromaChordDetector _chroma;
     private readonly AudioPreprocessor _preprocessor;
     private readonly ChordRecorder _recorder;
     private readonly ChordSimplifier _simplifier;
     private readonly KeyEstimator _keyEstimator = new();
+    private readonly ChordSequenceRefiner _refiner = new();
+    private readonly ChordStabilizer _stabilizer = new(); // ヒステリシス・判定保留, after the context step
     private KeyResult? _key;
     private readonly CapoAdvisor _capoAdvisor = new();
     private readonly ChordHistory _history = new(); // chords of finished analyses, for the capo suggestions
@@ -94,7 +123,6 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
 
     // Bar-synced recording: the app's tempo (drum editor) and the bars of the current take.
     private readonly ITempoSource? _tempo;
-    private readonly BarChordQuantizer _barQuantizer = new();
     private BarGrid? _barGrid;     // null: no bars (files, or recorded without 小節に合わせる)
     private bool _tempoStarted;    // true while this page runs the metronome / drums for a recording
 
@@ -121,8 +149,7 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
     private volatile float _asioGain = 1f;
 
     public ChordDetectionViewModel(
-        ChordDetectionService service,
-        ChordDetectionService toneShapedService,
+        IReadOnlyDictionary<DetectionSensitivity, ChordDetectionService> services,
         ChromaChordDetector chroma,
         AudioPreprocessor preprocessor,
         ChordRecorder recorder,
@@ -133,10 +160,11 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
         CommonAudioInput asio,
         Func<bool> sharedAudioConnected,
         Func<int> sharedSampleRate,
-        ITempoSource? tempo = null)
+        ITempoSource? tempo = null,
+        IReadOnlyDictionary<DetectionSensitivity, ChordDetectionService>? beatServices = null)
     {
-        _service = service;
-        _toneShapedService = toneShapedService;
+        _services = services;
+        _beatServices = beatServices;
         _chroma = chroma;
         _preprocessor = preprocessor;
         _recorder = recorder;
@@ -184,7 +212,11 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
         UseAsio = true; // The shell owns the ASIO driver; this page only subscribes to its dry input.
         SelectedSampleRate = SampleRates[0];
         SelectedStem = Stems[0];
-        SelectedTuning = Tunings[0];
+        SelectedTuning = Tunings.First(t => t.Hz == StandardTuningHz);
+        SelectedSensitivity = Sensitivities.First(s => s.Sensitivity == DetectionSensitivity.Normal);
+        SelectedPipeline = Pipelines[0];
+        SelectedChangeSpeed = ChangeSpeedOptions.First(o => o.Speed == ChangeSpeed.Normal);
+        SelectedChordNameStyle = ChordNameStyles[0];
         ApplySettings(ChordPageSettings.Load());
         RefreshDisplay();
 
@@ -204,6 +236,8 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
     {
         nameof(SelectedTimelineZoom), nameof(ShowDegrees), nameof(SelectedMinorDegreeBase), nameof(SelectedLineDivision),
         nameof(SelectedFretLabel), nameof(IsFretboardOpen), nameof(SelectedFretboardTab), nameof(FretboardHeight),
+        nameof(SelectedTuning), nameof(SelectedSensitivity), nameof(SelectedPipeline), nameof(SelectedChordNameStyle),
+        nameof(SelectedChangeSpeed),
     };
 
     /// <summary>Restores saved settings; values that are no longer offered are left at their defaults.</summary>
@@ -216,9 +250,17 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
         SelectedLineDivision = LineDivisions.FirstOrDefault(d => d.Division == saved.LineDivision) ?? SelectedLineDivision;
         if (Enum.TryParse<FretLabelMode>(saved.FretLabelMode, out var fretLabel))
             SelectedFretLabel = FretLabels.FirstOrDefault(l => l.Mode == fretLabel) ?? SelectedFretLabel;
-        IsFretboardOpen = saved.FretboardOpen;
         if (saved.FretboardHeight > 0) FretboardHeight = saved.FretboardHeight;
         if (Enum.TryParse<FretboardTab>(saved.FretboardTab, out var tab)) SelectedFretboardTab = tab;
+        SelectedTuning = Tunings.FirstOrDefault(t => t.Hz == saved.TuningHz) ?? SelectedTuning;
+        if (Enum.TryParse<DetectionSensitivity>(saved.Sensitivity, out var sensitivity))
+            SelectedSensitivity = Sensitivities.FirstOrDefault(s => s.Sensitivity == sensitivity) ?? SelectedSensitivity;
+        if (Enum.TryParse<DetectionPipeline>(saved.Pipeline, out var pipeline))
+            SelectedPipeline = Pipelines.FirstOrDefault(p => p.Pipeline == pipeline) ?? SelectedPipeline;
+        if (Enum.TryParse<ChangeSpeed>(saved.ChangeSpeed, out var speed))
+            SelectedChangeSpeed = ChangeSpeedOptions.FirstOrDefault(o => o.Speed == speed) ?? SelectedChangeSpeed;
+        if (Enum.TryParse<ChordNameStyle>(saved.ChordNameStyle, out var nameStyle))
+            SelectedChordNameStyle = ChordNameStyles.FirstOrDefault(s => s.Style == nameStyle) ?? SelectedChordNameStyle;
     }
 
     private ChordPageSettings CurrentSettings() => new()
@@ -231,6 +273,11 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
         FretboardOpen = IsFretboardOpen,
         FretboardTab = SelectedFretboardTab.ToString(),
         FretboardHeight = FretboardHeight,
+        TuningHz = SelectedTuning?.Hz ?? StandardTuningHz,
+        Sensitivity = (SelectedSensitivity?.Sensitivity ?? DetectionSensitivity.Normal).ToString(),
+        Pipeline = (SelectedPipeline?.Pipeline ?? DetectionPipeline.Notes).ToString(),
+        ChordNameStyle = (SelectedChordNameStyle?.Style ?? ChordNameStyle.Standard).ToString(),
+        ChangeSpeed = CurrentChangeSpeed.ToString(),
     };
 
     // ---------- bindable state ----------
@@ -245,15 +292,39 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
 
     private static readonly IReadOnlySet<string> AlsoShownTypes = new HashSet<string>(StringComparer.Ordinal)
     {
-        "7", "M7", "m7", "m7b5", "6", "add9", "sus4", "aug", "dim",
+        "7", "M7", "m7", "m7b5", "6", "add9", "sus4", "7sus4", "aug", "dim",
     };
 
-    /// <summary>
-    /// Reference pitch shown in 設定. Not used by the analysis yet: Basic Pitch's note bins are fixed to A4 = 440 Hz.
-    /// </summary>
-    public IReadOnlyList<string> Tunings { get; } = ["標準 (440Hz)", "442Hz"];
+    private const int StandardTuningHz = Tuning.StandardHz;
 
-    [ObservableProperty] private string _selectedTuning = null!;
+    /// <summary>
+    /// Reference pitch (基準ピッチ) of the instrument. Other than 440 Hz the audio is pitched to 440 Hz before the analysis
+    /// (see <see cref="Retune"/>), so a guitar tuned to 442 Hz is not heard between two semitones.
+    /// </summary>
+    public IReadOnlyList<TuningOption> Tunings { get; } =
+    [
+        new(438, "438Hz"),
+        new(StandardTuningHz, "標準 (440Hz)"),
+        new(442, "442Hz"),
+        new(444, "444Hz"),
+    ];
+
+    [ObservableProperty] private TuningOption _selectedTuning = null!;
+
+    /// <summary>
+    /// Pitches the pieces to <see cref="StandardTuningHz"/> by declaring a slightly different sample rate: the resampling
+    /// to 22,050 Hz then moves every frequency by 440 / <paramref name="tuningHz"/>. The audio gets that much longer, so
+    /// results must be multiplied by the factor passed to <paramref name="timeFactor"/> (declared ÷ real rate).
+    /// </summary>
+    public static IEnumerable<AudioData> Retune(IEnumerable<AudioData> pieces, int tuningHz, Action<double> timeFactor)
+    {
+        foreach (var piece in pieces)
+        {
+            if (tuningHz == StandardTuningHz || piece.SampleRate <= 0) { yield return piece; continue; }
+            timeFactor(Tuning.TimeFactor(piece.SampleRate, tuningHz));
+            yield return piece with { SampleRate = Tuning.RetunedSampleRate(piece.SampleRate, tuningHz) };
+        }
+    }
 
     /// <summary>Second marks of the ruler, as wide as the timeline.</summary>
     [ObservableProperty] private IReadOnlyList<TimelineTick> _ticks = [];
@@ -315,19 +386,14 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
     [ObservableProperty] private bool _playDrumsWhileRecording;
 
     /// <summary>
-    /// When true, the chords of the take are also shown bar by bar of the drums (needs
-    /// <see cref="PlayDrumsWhileRecording"/>, which is turned on with it). Applies to the next recording.
+    /// When true, the take has bar lines at the drum editor's tempo. Independent of
+    /// <see cref="PlayDrumsWhileRecording"/>: without the drums, bar 1 is the start of the recording.
+    /// Applies to the next recording.
     /// </summary>
     [ObservableProperty] private bool _syncToBars;
 
-    partial void OnPlayDrumsWhileRecordingChanged(bool value)
-    {
-        if (!value) SyncToBars = false;
-    }
-
     partial void OnSyncToBarsChanged(bool value)
     {
-        if (value) PlayDrumsWhileRecording = true;
         RefreshGridLines(); // the lines appear as soon as 小節に合わせる is chosen
     }
 
@@ -554,15 +620,6 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
         }
     }
 
-    /// <summary>Chord sheet of the current take, one entry per bar.</summary>
-    public ObservableCollection<BarRowViewModel> Bars { get; } = [];
-
-    /// <summary>True while the chord sheet has bars to show.</summary>
-    [ObservableProperty] private bool _hasBars;
-
-    /// <summary>Tempo of the shown chord sheet, e.g. "♩=120  4/4  ・ 8 小節".</summary>
-    [ObservableProperty] private string _barSheetInfo = "";
-
     /// <summary>Stems of htdemucs_6s that can be analysed after source separation.</summary>
     public IReadOnlyList<StemOption> Stems { get; } =
     [
@@ -580,14 +637,86 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
         : "Demucs の ONNX モデル（Models\\htdemucs_6s.onnx）がありません。tools/demucs_onnx.py export で作成してください";
 
     /// <summary>
-    /// True for tone-shaped (distorted) sources: weaker notes are accepted, because distortion lowers the
-    /// model's probabilities for the played notes. Applies to the next analysis.
+    /// 検出の感度: how readily sounds become notes (<see cref="DetectionProfiles"/>). 緩め is for distorted sources,
+    /// whose played notes the model hears weakly; 厳しめ for recordings where too many notes are found.
+    /// Applies to the next analysis.
     /// </summary>
-    [ObservableProperty] private bool _isToneShaped;
+    public IReadOnlyList<SensitivityOption> Sensitivities { get; } =
+    [
+        new(DetectionSensitivity.Strict, "厳しめ（音を拾いすぎるとき）",
+            "はっきり鳴った音だけを拾います。倍音・弦のこすれ・前のコードの残りが混ざるときに"),
+        new(DetectionSensitivity.Normal, "標準", "クリーンや軽い歪みの音向け"),
+        new(DetectionSensitivity.Loose, "緩め（歪ませた音・小さい音）",
+            "歪みで弱くなった弾いた音も拾います。音が足りずに N.C. が多いときに"),
+    ];
+
+    [ObservableProperty] private SensitivityOption _selectedSensitivity = null!;
+
+    /// <summary>
+    /// 判定方式: ストロークごと (notes per strum, the original route) or 拍ごと (12-tone strengths per beat and the most natural chord
+    /// sequence over the take). Applies to the next analysis.
+    /// </summary>
+    public IReadOnlyList<PipelineOption> Pipelines { get; } =
+    [
+        new(DetectionPipeline.Notes, "ストロークごと（従来）", "弾くたびに鳴った音を集めて判定します。コードの切り替わりに素早く付いていきます"),
+        new(DetectionPipeline.Beats, "拍ごと（新）",
+            "拍ごとに 12 音の強さをまとめ、曲全体で自然なコードの並びを選びます。雑音やブラッシングでちらつきにくい。"
+            + "「小節に合わせる」で録音した曲はその拍を、それ以外は音から推定した拍を使います"),
+    ];
+
+    [ObservableProperty] private PipelineOption _selectedPipeline = null!;
+
+    /// <summary>
+    /// 切り替えの速さ (拍ごと only): how readily chords change. The beat scores of the last take are kept, so a change here only
+    /// reruns the Viterbi and the display follows at once (<see cref="ChordDetectionService.Redecode"/>).
+    /// </summary>
+    public IReadOnlyList<ChangeSpeedOption> ChangeSpeedOptions { get; } =
+    [
+        new(ChangeSpeed.Slow, "ゆっくり", "コードがゆっくり変わる曲向け。短いコードのちらつきを抑えます"),
+        new(ChangeSpeed.Normal, "ふつう", "標準の切り替えやすさです"),
+        new(ChangeSpeed.Fast, "速い", "1拍ごとにコードが変わる曲向け。短いコードも出やすくなります"),
+    ];
+
+    [ObservableProperty] private ChangeSpeedOption _selectedChangeSpeed = null!;
+
+    private ChangeSpeed CurrentChangeSpeed => SelectedChangeSpeed?.Speed ?? ChangeSpeed.Normal;
+
+    /// <summary>The last finished 拍ごと result as analysed (ふつう) and the service that made it; null otherwise.</summary>
+    private (ChordAnalysis Analysis, ChordDetectionService Service)? _beatTake;
+
+    /// <summary>The kept 拍ごと result with the selected change speed (the result itself when it cannot be redecoded).</summary>
+    private ChordAnalysis WithChangeSpeed((ChordAnalysis Analysis, ChordDetectionService Service) take) =>
+        take.Service.Redecode(take.Analysis, CurrentChangeSpeed) ?? take.Analysis;
+
+    partial void OnSelectedChangeSpeedChanged(ChangeSpeedOption value)
+    {
+        if (IsAnalyzing || _beatTake is not { } take) return;
+        _analysis = WithChangeSpeed(take);
+        _key = _keyEstimator.Estimate(_analysis);
+        RefreshDisplay();
+    }
+
+    /// <summary>コード名の表し方. Only the display changes (no new analysis).</summary>
+    public IReadOnlyList<ChordNameStyleOption> ChordNameStyles { get; } =
+    [
+        new(ChordNameStyle.Standard, "標準（7th・sus4 なども表示）", "鳴っている音に合わせて Bm7・Asus4 などの名前で表示します"),
+        new(ChordNameStyle.TriadWithBass, "三和音と分数コード",
+            "メジャー／マイナーの三和音で表示し、一番低い音がルートでなければ D/A のように分数コードにします。7th や sus4 は付けません"),
+    ];
+
+    [ObservableProperty] private ChordNameStyleOption _selectedChordNameStyle = null!;
+
+    partial void OnSelectedChordNameStyleChanged(ChordNameStyleOption? value) => RefreshDisplay();
+
+    /// <summary>The analysis as shown: simplified for <see cref="SelectedChordNameStyle"/>.</summary>
+    private IReadOnlyList<DisplayedChord> ShownTimeline(ChordAnalysis analysis) =>
+        SelectedChordNameStyle?.Style == ChordNameStyle.TriadWithBass
+            ? _simplifier.SimplifyTimeline(analysis.Chords, ShownLevel, triadWithBass: true)
+            : _simplifier.SimplifyTimeline(analysis.Chords, ShownLevel, alsoShown: AlsoShownTypes);
 
     /// <summary>
     /// True to analyse with the chroma baseline (<see cref="ChromaChordDetector"/>) instead of Basic Pitch, to compare the two
-    /// on the same audio and labels. <see cref="IsToneShaped"/> does not apply to it. Applies to the next analysis.
+    /// on the same audio and labels. <see cref="SelectedSensitivity"/> does not apply to it. Applies to the next analysis.
     /// </summary>
     [ObservableProperty] private bool _useChroma;
 
@@ -642,7 +771,7 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsIdle))]
     [NotifyCanExecuteChangedFor(nameof(StartRecordingCommand), nameof(OpenAudioFileCommand), nameof(CancelAnalysisCommand),
-        nameof(ExportNotesCommand), nameof(ToggleRecordingCommand), nameof(ClearCommand))]
+        nameof(ExportNotesCommand), nameof(ExportDiagnosticsCommand), nameof(ToggleRecordingCommand), nameof(ClearCommand))]
     private bool _isAnalyzing;
 
     [ObservableProperty] private double _inputLevel;
@@ -650,6 +779,9 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
     [ObservableProperty] private string _statusText = "録音するか、音声ファイル（WAV / MP3 など）を開いてください。";
     [ObservableProperty] private string _sourceName = "（未選択）";
     [ObservableProperty] private string _summaryText = "";
+
+    /// <summary>True while the timeline shows chords (the colour legend under it is shown then).</summary>
+    [ObservableProperty] private bool _hasChords;
     [ObservableProperty] private double _timelineWidth;
 
     public bool IsIdle => !IsRecording && !IsAnalyzing;
@@ -706,8 +838,8 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
         StopPlayback();
         _barGrid = null;
         long? barOneTimestamp = null;
-        bool withDrums = (PlayDrumsWhileRecording || SyncToBars) && _tempo is not null;
-        bool withBars = SyncToBars && withDrums;
+        bool withDrums = PlayDrumsWhileRecording && _tempo is not null;
+        bool withBars = SyncToBars && _tempo is not null;
         if (withDrums)
         {
             // Drums / metronome first: the recording then starts right after bar 1 began.
@@ -728,16 +860,24 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
             if (UseAsio) StartAsioRecording(path);
             else _recorder.StartFromDevice(SelectedDeviceIndex, path);
             _recordingClock.Restart();
-            if (withBars) _barGrid = NewBarGrid(barOneTimestamp!.Value, Stopwatch.GetTimestamp());
-            RefreshGridLines(); // lines of this take (bar 1 = first bar of the drums)
+            if (withBars)
+            {
+                _barGrid = barOneTimestamp is { } barOne
+                    ? NewBarGrid(barOne, Stopwatch.GetTimestamp())
+                    : new BarGrid(_tempo!.Bpm, _tempo.BeatsPerBar); // no drums: bar 1 = start of the recording
+                SaveBeatSidecar(path, _barGrid);
+            }
+            RefreshGridLines(); // lines of this take
             IsRecording = true;
             // A new take starts a new song: the capo suggestions use only the chords played from here on.
             ResetChordHistory();
-            StatusText = withBars
-                ? $"録音中…（{TempoText} のドラムに合わせて弾いてください。1 小節目はドラムの先頭です）"
-                : withDrums
-                    ? $"録音中…（{TempoText} のドラムを鳴らしています）"
-                    : "録音中…（エフェクトをかける前のドライ音を録音しています）";
+            StatusText = (withDrums, withBars) switch
+            {
+                (true, true) => $"録音中…（{TempoText} のドラムに合わせて弾いてください。1 小節目はドラムの先頭です）",
+                (true, false) => $"録音中…（{TempoText} のドラムを鳴らしています）",
+                (false, true) => $"録音中…（小節線は {TempoText}。1 小節目は録音の開始位置です）",
+                _ => "録音中…（エフェクトをかける前のドライ音を録音しています）",
+            };
         }
         catch (Exception ex)
         {
@@ -757,6 +897,13 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
     {
         double startGap = (recordingTimestamp - barOneTimestamp) / (double)Stopwatch.Frequency;
         return new BarGrid(_tempo!.Bpm, _tempo.BeatsPerBar, _tempo.OutputLatencySeconds - startGap);
+    }
+
+    /// <summary>Keeps the tempo and bar 1 next to the take, so its beats are known when it is opened again.</summary>
+    private static void SaveBeatSidecar(string audioPath, BarGrid grid)
+    {
+        try { BeatSidecar.Save(audioPath, grid); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { /* the take still works without it */ }
     }
 
     /// <summary>Stops the drums / metronome if this page started them.</summary>
@@ -891,7 +1038,9 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
 
     private Task AnalyzeOpenedFileAsync(string path)
     {
-        _barGrid = null; // the tempo of a file is not known (no beat detection yet)
+        // A take recorded with 小節に合わせる has its tempo next to it; other files have no bars (until beats are estimated).
+        _barGrid = BeatSidecar.TryLoad(path);
+        RefreshGridLines();
         return AnalyzeFileAsync(path, UseSourceSeparation && IsSeparationAvailable ? SelectedStem.Stem : null);
     }
 
@@ -921,11 +1070,24 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
                 ? "音源分離中…（Demucs。最初の結果は約8秒分の分離が終わると表示されます）"
                 : chroma ? "解析中…（クロマ方式）" : "解析中…（Basic Pitch で音を検出しています）";
 
+            // Tuning correction (基準ピッチ): results come back stretched and are scaled to real time.
+            int tuningHz = SelectedTuning?.Hz ?? StandardTuningHz;
+            _analysisSensitivity = SelectedSensitivity?.Sensitivity ?? DetectionSensitivity.Normal;
+            _beatTake = null;
+            // 拍ごと: the recorded bars (real time) are given in analysis time, which the tuning correction stretches.
+            bool beatsMode = !chroma && SelectedPipeline?.Pipeline == DetectionPipeline.Beats && _beatServices is not null;
+            double gridFactor = Tuning.TimeFactor(audio.SampleRate, tuningHz);
+            var analysisGrid = beatsMode && _barGrid is { } g
+                ? new BarGrid(g.Bpm * gridFactor, g.BeatsPerBar, g.OffsetSeconds / gridFactor) : null;
+            double timeFactor = 1;
+            ChordAnalysis Restore(ChordAnalysis a) => a.ScaleTime(Volatile.Read(ref timeFactor));
+
             // Intermediate results: shown as they come; the last part may still change.
+            // Each segment is judged with its neighbours (前後のつながり); the key is only known at the end.
             var updates = new Progress<ChordAnalysis>(partial =>
             {
                 if (finished) return;
-                _analysis = partial;
+                _analysis = beatsMode ? Restore(partial) : _stabilizer.Stabilize(_refiner.Refine(Restore(partial)));
                 RefreshDisplay();                                           // stage 7
                 AnalysisProgress = total > 0 ? Math.Min(1, partial.DurationSeconds / total) : 0;
                 StatusText = $"{(stem is null ? "解析中" : "音源分離・解析中")}… {partial.DurationSeconds:0} / {total:0} 秒（途中結果。最後の部分は変わることがあります）";
@@ -937,18 +1099,40 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
                 var pieces = stem is null
                     ? audio.Split(PieceSeconds)
                     : WavFileSaver.Tee(_separator!.Separate(audio, stem, ct), stemPath!);
+                // Separation runs at the real rate; the tuning correction comes after it.
+                pieces = Retune(pieces, tuningHz, f => Volatile.Write(ref timeFactor, f));
                 var mono = _preprocessor.ProcessStream(pieces);             // stage 2
                 if (chroma) return _chroma.AnalyzeStreaming(mono, updates, ct);
-                var service = IsToneShaped ? _toneShapedService : _service;
-                return service.AnalyzeStreaming(mono, updates, null, ct);   // stages 3–6
+                var service = beatsMode ? _beatServices![_analysisSensitivity] : _services[_analysisSensitivity];
+                return service.AnalyzeStreaming(mono, updates, null, ct, analysisGrid); // stages 3–6
             }, ct);
 
             finished = true;
-            _analysis = analysis;
-            _key = _keyEstimator.Estimate(analysis); // only the final result decides the key
+            analysis = Restore(analysis);
+            if (beatsMode)
+            {
+                // The Viterbi over the beats already used the context and the key; the change speed only reruns it.
+                var take = (analysis, _beatServices![_analysisSensitivity]);
+                _beatTake = take;
+                analysis = WithChangeSpeed(take);
+                _analysis = analysis;
+                _key = _keyEstimator.Estimate(analysis);
+                if (_barGrid is null && analysis.Beats?.ToBarGrid() is { } estimated)
+                {
+                    _barGrid = estimated; // bar lines from the estimated beats
+                    RefreshGridLines();
+                }
+            }
+            else
+            {
+                // Context first, then the key from that result, then once more with the key's chords favoured.
+                var refined = _refiner.Refine(analysis);
+                _key = _keyEstimator.Estimate(refined); // only the final result decides the key
+                _analysis = _stabilizer.Stabilize(_key is { } key ? _refiner.Refine(analysis, key.Key) : refined);
+            }
             _keyDecided = true;
             // Only finished takes go into the history (intermediate results would count chords twice).
-            _history.AddRange(_simplifier.SimplifyTimeline(analysis.Chords, ShownLevel, alsoShown: AlsoShownTypes).Select(c => c.Chord));
+            _history.AddRange(ShownTimeline(_analysis).Select(c => c.Chord));
             RefreshDisplay();                                               // stage 7
             StatusText = $"解析完了（{(chroma ? "クロマ方式, " : "")}{clock.Elapsed.TotalSeconds:0.0} 秒） {stemPath ?? path}";
         }
@@ -1150,6 +1334,7 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
     private void RefreshDisplay()
     {
         Chords.Clear();
+        HasChords = false;
         double seconds = _analysis?.DurationSeconds ?? 0;
         PlayheadLeft = seconds * PixelsPerSecond;
         // The empty timeline fills the screen: at least one screen of seconds.
@@ -1176,7 +1361,6 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
             UpdateChordForm();
             UpdateKeyBadge();
             UpdateCapoSuggestions();
-            RefreshBars([], null);
             UpdatePlaceholder();
             return;
         }
@@ -1185,17 +1369,21 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
         // Shown chords are the sounding ones after transposition; with a capo the shape is shown as well.
         var key = DisplayKey;
         var soundingChords = new List<DisplayedChord>();
-        foreach (var detected in _simplifier.SimplifyTimeline(_analysis.Chords, ShownLevel, alsoShown: AlsoShownTypes).Where(c => !c.Chord.IsNoChord))
+        foreach (var detected in ShownTimeline(_analysis).Where(c => !c.Chord.IsNoChord))
         {
             var sounding = detected with { Chord = Transposer.Transpose(detected.Chord, Transpose) };
             soundingChords.Add(sounding);
             string? shape = Capo > 0 ? NoteSpeller.SharpChordName(Transposer.Shape(sounding.Chord, Capo)) : null;
             var (main, sub) = Labels(sounding.Chord, key);
-            Chords.Add(new ChordRowViewModel(sounding, main, sub, shape, NotesIn(detected, key), PixelsPerSecond));
+            // Other readings (候補), spelled for the key; the candidates were transposed with the chord.
+            var alternatives = sounding.Chord.Candidates.Skip(1).Where(c => c.Probability >= 0.01).Take(2)
+                .Select(c => new ChordAlternative(NoteSpeller.ChordName(c.Chord, key), $"{c.Probability * 100:0}%"))
+                .ToList();
+            Chords.Add(new ChordRowViewModel(sounding, main, sub, shape, NotesIn(detected, key), PixelsPerSecond, alternatives));
         }
+        HasChords = Chords.Count > 0;
         UpdateKeyBadge();
         UpdateCapoSuggestions();
-        RefreshBars(soundingChords, key);
         _soundingChords = soundingChords;
         _currentShown = ShownAtPlayback(); // the transposition may have changed it
         _currentChord = _currentShown?.Chord;
@@ -1204,55 +1392,6 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
 
         UpdatePlaceholder();
         SummaryText = $"{_analysis.DurationSeconds:0.0} 秒 / 検出した音 {_analysis.Notes.Count} 個 / コード {Chords.Count} 個";
-    }
-
-    /// <summary>
-    /// Chord sheet: one entry per bar of <see cref="_barGrid"/>. A bar that repeats the previous one shows "%".
-    /// </summary>
-    /// <param name="sounding">Shown chords after transposition.</param>
-    private void RefreshBars(IReadOnlyList<DisplayedChord> sounding, MusicKey? key)
-    {
-        Bars.Clear();
-        if (_barGrid is not { } grid || _analysis is null)
-        {
-            BarSheetInfo = "";
-            HasBars = false;
-            return;
-        }
-
-        double seconds = _analysis.DurationSeconds;
-
-        string? previous = null;
-        foreach (var bar in _barQuantizer.Quantize(sounding, grid, seconds))
-        {
-            IReadOnlyList<BarSlotViewModel> slots;
-            string signature, detail;
-            if (bar.IsEmpty)
-            {
-                signature = ChordResult.NoChordName;
-                slots = [new BarSlotViewModel(signature, "", "")];
-                detail = signature;
-            }
-            else
-            {
-                var named = bar.Chords.Select(c =>
-                {
-                    var (main, sub) = Labels(c, key);
-                    return new BarSlotViewModel(main, sub,
-                        Capo > 0 ? $"({NoteSpeller.SharpChordName(Transposer.Shape(c, Capo))})" : "");
-                }).ToList();
-                signature = string.Join(" ", named.Select(n => n.Name));
-                string subs = string.Join(" ", named.Select(n => n.Sub));
-                detail = string.IsNullOrWhiteSpace(subs) ? signature : $"{signature}（{subs}）";
-                slots = signature == previous ? [new BarSlotViewModel("%", "", "")] : named;
-            }
-            Bars.Add(new BarRowViewModel(bar.Number, bar.StartSeconds, slots,
-                $"{bar.Number} 小節目  {FormatTime(bar.StartSeconds)} から\n{detail}"));
-            previous = signature;
-        }
-
-        HasBars = Bars.Count > 0;
-        BarSheetInfo = $"♩={grid.Bpm:0}  {grid.BeatsPerBar}/4  ・ {Bars.Count} 小節";
     }
 
     /// <summary>The estimated key moved by the transposition; null while undecided (names then use #).</summary>
@@ -1277,7 +1416,7 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
 
     // ---------- degrees ----------
 
-    /// <summary>When true, the degree of the estimated key is shown below each chord name (timeline and chord sheet).</summary>
+    /// <summary>When true, the degree of the estimated key is shown below each chord name (timeline).</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(DegreeHint))]
     private bool _showDegrees;
@@ -1487,18 +1626,36 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
     private string NotesIn(DisplayedChord shown, MusicKey? key) =>
         string.Join(" ", PitchesIn(shown).Select(p => NoteSpeller.MidiName(p, key)));
 
-    /// <summary>MIDI pitches heard during a chord, moved by the transposition, low to high, each once.</summary>
-    private IEnumerable<int> PitchesIn(DisplayedChord shown) =>
-        (_analysis?.Notes ?? [])
-            .Where(n => n.StartSeconds < shown.EndSeconds && n.EndSeconds > shown.StartSeconds)
-            .Select(n => n.Pitch + Transpose)
+    /// <summary>Overtone suppression used by the classifier (every detection profile uses the default one).</summary>
+    private readonly HarmonicFilter _harmonics = new();
+
+    /// <summary>検出の感度 the shown analysis was made with: decides which notes the classifier counted.</summary>
+    private DetectionSensitivity _analysisSensitivity = DetectionSensitivity.Normal;
+
+    /// <summary>
+    /// MIDI pitches the chord decision counted during a chord, moved by the transposition, low to high, each once.
+    /// As in the classifier, overtones (E and G above A …) and notes much fainter than the strongest one are left out,
+    /// so the notes shown match the chord. The chroma method finds no notes, so none are shown for it.
+    /// </summary>
+    private IEnumerable<int> PitchesIn(DisplayedChord shown)
+    {
+        if (_analysis is not { Notes.Count: > 0 } analysis) return [];
+        double threshold = DetectionProfiles.Scoring(_analysisSensitivity).PresenceThreshold;
+        return analysis.Chords
+            .Where(c => c.Segment is not null && c.StartSeconds < shown.EndSeconds && c.EndSeconds > shown.StartSeconds)
+            .SelectMany(c => PitchClassProfile.CountedPitches(c.Segment, _harmonics, threshold))
+            .Select(p => p + Transpose)
             .Distinct()
             .Order();
+    }
 
     // ---------- fretboard panel (指板): open / tabs / chord forms ----------
 
-    /// <summary>True while the fretboard panel is open (fixed at the bottom; the timeline gives way as it grows).</summary>
-    [ObservableProperty] private bool _isFretboardOpen;
+    /// <summary>
+    /// True while the fretboard panel is open (fixed at the bottom; the timeline gives way as it grows).
+    /// Open at every start, whatever was saved.
+    /// </summary>
+    [ObservableProperty] private bool _isFretboardOpen = true;
 
     /// <summary>
     /// True while the timeline is low (set by the view from its height): the detected-notes row and the start times
@@ -1618,6 +1775,9 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
     [ObservableProperty] private IReadOnlyList<DetectedNoteChip> _detectedNotes = [];
 
     [ObservableProperty] private bool _isNowPlaying;
+
+    /// <summary>"確からしさ 55%" next to the chord in the panel header.</summary>
+    [ObservableProperty] private string _nowPlayingConfidence = "";
     [ObservableProperty] private string _nowPlayingState = "";
     [ObservableProperty] private string _nowPlayingChord = "";
     [ObservableProperty] private string _nowPlayingDegree = "";
@@ -1657,7 +1817,7 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
 
         var key = DisplayKey;
         var shape = Transposer.Shape(chord, Capo); // with a capo the form is the shape to fret
-        if (shape != _formsFor)
+        if (shape.Name != _formsFor?.Name) // by name: the confidence data makes each copy a different record
         {
             _forms = ChordForms.For(shape);
             _formIndex = 0;
@@ -1722,6 +1882,7 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
         var key = DisplayKey;
         var chord = _currentChord is { IsNoChord: false } c ? c : null;
         NowPlayingChord = chord is null ? (HasPlayback ? ChordResult.NoChordName : "") : NoteSpeller.ChordName(chord, key);
+        NowPlayingConfidence = chord?.Confidence is { } conf ? $"正確 {conf * 100:0}%" : "";
         NowPlayingDegree = chord is not null && key is { } k
             ? DegreeNamer.Degree(chord, k, SelectedMinorDegreeBase?.Base ?? MinorDegreeBase.RelativeMajor)
             : "";
@@ -1746,6 +1907,33 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
             n.Pitch.ToString(inv), n.Amplitude.ToString("R", inv))));
         File.WriteAllLines(path, lines);
         StatusText = $"音のリストを保存しました: {path}";
+    }
+
+    /// <summary>
+    /// Exports the diagnostics log (診断ログ): for every chord segment, each pitch with its strength, start, whether it was
+    /// taken as an overtone and at which limit it was dropped, so a note that was played but not found can be traced.
+    /// </summary>
+    [RelayCommand(CanExecute = nameof(HasAnalysis))]
+    private void ExportDiagnostics()
+    {
+        var path = _dialogs.SaveFile("診断ログを保存", "CSV (*.csv)|*.csv",
+            Path.ChangeExtension(SourceName, null) + "_diagnostics.csv");
+        if (path is null) return;
+
+        var rows = NoteDiagnostics.Explain(_analysis!, _analysisSensitivity, _harmonics);
+        // UTF-8 with BOM so that Excel shows the Japanese columns correctly.
+        File.WriteAllText(path, NoteDiagnostics.ToCsv(rows), new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+        int dropped = rows.Count(r => r.Fate != NoteFate.Counted);
+        StatusText = $"診断ログを保存しました（{rows.Count} 行、うち採用されなかった音 {dropped} 行）: {path}";
+
+        // 拍ごと: one more file with every beat (12 strengths, bass, top 3 chords, result, brush stroke).
+        if (_analysis!.BeatRows is { Count: > 0 } beatRows)
+        {
+            string beatsPath = Path.Combine(Path.GetDirectoryName(path) ?? "", Path.GetFileNameWithoutExtension(path) + "_beats.csv");
+            File.WriteAllText(beatsPath, ChordDetection.Core.Beats.BeatRow.CsvHeader + "\n" + string.Join("\n", beatRows.Select(r => r.ToCsv())) + "\n",
+                new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+            StatusText += $"　拍ごと: {beatsPath}";
+        }
     }
 
     public void Dispose()

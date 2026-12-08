@@ -20,6 +20,7 @@ public static class Transposer
         {
             Root = PitchClasses.Of(chord.Root + semitones),
             Bass = chord.Bass is { } bass ? PitchClasses.Of(bass + semitones) : null,
+            Candidates = [.. chord.Candidates.Select(c => c with { Chord = Transpose(c.Chord, semitones) })],
         };
     }
 

@@ -37,6 +37,12 @@ public sealed class KeyEstimator
     private static readonly double[] MajorProfile = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88];
     private static readonly double[] MinorProfile = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17];
 
+    /// <summary>Krumhansl &amp; Kessler major profile (index 0 = tonic), shared with <see cref="Beats.KeyPrior"/>.</summary>
+    public static IReadOnlyList<double> MajorProfileValues => MajorProfile;
+
+    /// <summary>Krumhansl &amp; Kessler minor profile (index 0 = tonic).</summary>
+    public static IReadOnlyList<double> MinorProfileValues => MinorProfile;
+
     /// <summary>Final chords shorter than this are taken as noise or a passing chord and skipped.</summary>
     public const double MinFinalChordSeconds = 0.3;
 

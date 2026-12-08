@@ -1,3 +1,5 @@
+using ChordDetection.Core.Signal;
+
 namespace ChordDetection.Infrastructure.Separation;
 
 /// <summary>
