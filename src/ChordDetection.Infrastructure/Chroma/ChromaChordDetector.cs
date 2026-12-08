@@ -3,7 +3,7 @@ using ChordDetection.Core.Chords;
 using ChordDetection.Core.Models;
 using ChordDetection.Core.Segmentation;
 using ChordDetection.Infrastructure.Audio;
-using ChordDetection.Infrastructure.Separation;
+using ChordDetection.Core.Signal;
 
 namespace ChordDetection.Infrastructure.Chroma;
 

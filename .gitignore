@@ -361,3 +361,8 @@ MigrationBackup/
 
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
+# Datasets (GuitarSet etc.) are downloaded locally, never committed
+datasets/
+
+# Evaluation outputs (large CSVs)
+eval_results/

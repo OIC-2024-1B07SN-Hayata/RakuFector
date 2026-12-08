@@ -44,6 +44,20 @@ public sealed class PitchClassProfile
     }
 
     /// <summary>
+    /// MIDI pitches of a segment that the classifier really counts: after overtone suppression, notes reaching
+    /// <paramref name="presenceThreshold"/> of the strongest one (the same test as <see cref="ChordScoringOptions.PresenceThreshold"/>).
+    /// Used to show the detected notes as the chord decision saw them, without overtones and faint noise.
+    /// </summary>
+    public static IEnumerable<int> CountedPitches(NoteSegment segment, HarmonicFilter? harmonics, double presenceThreshold)
+    {
+        ArgumentNullException.ThrowIfNull(segment);
+        var notes = harmonics is null ? segment.Notes : harmonics.Apply(segment.Notes);
+        double max = notes.Count == 0 ? 0 : notes.Max(n => n.Weight);
+        if (max <= 0) return [];
+        return notes.Where(n => n.Weight / max >= presenceThreshold).Select(n => n.Pitch).Distinct().Order().ToList();
+    }
+
+    /// <summary>
     /// Builds a profile from MIDI pitches with equal weight; the lowest pitch is the bass.
     /// Convenient for unit tests: FromPitches(40, 47, 55) = E minor.
     /// </summary>

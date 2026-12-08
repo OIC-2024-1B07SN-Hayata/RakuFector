@@ -61,6 +61,7 @@ public static class ChordForms
         [(7, "M7")] = "320002", [(9, "M7")] = "x02120",
         [(2, "sus2")] = "xx0230", [(9, "sus2")] = "x02200",
         [(4, "sus4")] = "022200", [(2, "sus4")] = "xx0233", [(9, "sus4")] = "x02230",
+        [(4, "7sus4")] = "020200", [(9, "7sus4")] = "x02030", [(2, "7sus4")] = "xx0213",
         [(0, "add9")] = "x32030",
         [(9, "6")] = "x02222", [(2, "6")] = "xx0202", [(4, "6")] = "022120",
     };
@@ -79,6 +80,7 @@ public static class ChordForms
         ["m7"] = [(FormBase.E, "020000"), (FormBase.A, "x02010"), (FormBase.D, "xx0211")],
         ["sus2"] = [(FormBase.A, "x02200"), (FormBase.D, "xx0230")],
         ["sus4"] = [(FormBase.E, "022200"), (FormBase.A, "x02230"), (FormBase.D, "xx0233")],
+        ["7sus4"] = [(FormBase.E, "020200"), (FormBase.A, "x02030"), (FormBase.D, "xx0213")],
         ["dim"] = [(FormBase.E, "0120xx"), (FormBase.A, "x0121x"), (FormBase.D, "xx0131")],
         ["aug"] = [(FormBase.E, "032110"), (FormBase.A, "x03221"), (FormBase.D, "xx0332")],
         ["m7b5"] = [(FormBase.E, "01203x"), (FormBase.A, "x0101x"), (FormBase.D, "xx0111")],

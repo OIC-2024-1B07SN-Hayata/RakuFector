@@ -48,15 +48,15 @@ public partial class ChordPage : UserControl, IDisposable
 
             var catalog = ChordCatalog.Default;
             var classifier = new RuleBasedChordClassifier(catalog);
-            var service = new ChordDetectionService(_model, classifier: classifier);
-            var toneShapedService = new ChordDetectionService(
-                _model,
-                decoder: new NoteDecoder(NoteDecoderOptions.ToneShaped),
-                segmenter: new NoteSegmenter(NoteSegmenterOptions.ToneShaped),
-                classifier: classifier);
+            // 検出の感度: one service per sensitivity, all sharing the pitch model.
+            var services = Enum.GetValues<DetectionSensitivity>()
+                .ToDictionary(s => s, s => DetectionProfiles.CreateService(_model, s, catalog));
+            // 判定方式「拍ごと」: the beat-wise pipeline, also one service per sensitivity.
+            var beatServices = Enum.GetValues<DetectionSensitivity>()
+                .ToDictionary(s => s, s => DetectionProfiles.CreateService(_model, s, catalog, DetectionPipeline.Beats));
 
             _viewModel = new ChordDetectionViewModel(
-                service, toneShapedService,
+                services,
                 new ChromaChordDetector(classifier),
                 new AudioPreprocessor(),
                 new ChordRecorder(),
@@ -67,7 +67,8 @@ public partial class ChordPage : UserControl, IDisposable
                 audio,
                 audioConnected,
                 sampleRate,
-                tempo);
+                tempo,
+                beatServices);
 
             DataContext = _viewModel;
             _viewModel.PropertyChanged += OnViewModelPropertyChanged;
@@ -108,8 +109,8 @@ public partial class ChordPage : UserControl, IDisposable
     /// <summary>Smallest height the timeline card can shrink to (kept while it is hidden).</summary>
     private double _timelineSpace;
 
-    /// <summary>Smallest timeline: the ruler (44) and one row of chords (64 + margins).</summary>
-    private const double MinTimelineGridHeight = 120;
+    /// <summary>Smallest timeline: the ruler (44) and the compact chord row (92: an 80 block + margins).</summary>
+    private const double MinTimelineGridHeight = 140;
 
     /// <summary>Below this height the timeline is shown compact (no detected-notes row, smaller chord text).</summary>
     private const double CompactTimelineBelow = 250;
@@ -148,10 +149,9 @@ public partial class ChordPage : UserControl, IDisposable
         if (TimelineCard.Visibility == Visibility.Visible && TimelineCard.ActualHeight > 0)
             _timelineSpace = TimelineCard.ActualHeight - TimelineGrid.ActualHeight + MinTimelineGridHeight;
         double chrome = FretboardCard.ActualHeight - vm.FretboardHeight;
-        double sheetGap = BarSheetCard.Visibility == Visibility.Visible ? BarSheetCard.Margin.Top : 0;
-        const double panelGap = 16; // panel margin below the timeline / chord sheet
+        const double panelGap = 16; // panel margin below the timeline
         double column = AvailableColumnHeight();
-        return (column - _timelineSpace - sheetGap - panelGap - chrome, column - sheetGap - chrome);
+        return (column - _timelineSpace - panelGap - chrome, column - chrome);
     }
 
     /// <summary>
@@ -192,12 +192,6 @@ public partial class ChordPage : UserControl, IDisposable
     {
         if (sender is FrameworkElement { DataContext: ChordRowViewModel row } && _viewModel is { } vm)
             vm.PlayFrom(row.StartSeconds);
-    }
-
-    private void OnBarClicked(object sender, MouseButtonEventArgs e)
-    {
-        if (sender is FrameworkElement { DataContext: BarRowViewModel bar } && _viewModel is { } vm)
-            vm.PlayFrom(Math.Max(0, bar.StartSeconds));
     }
 
     // ---------- loop range dragged on the ruler ----------

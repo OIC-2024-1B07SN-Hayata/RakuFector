@@ -33,7 +33,7 @@ public sealed class ChordCatalog
 
     /// <summary>
     /// Stage 1 + 2 catalog of the design document (9 types) plus the power chord "5".
-    /// Level 1: major, minor, power chord. Level 2: 7, M7, m7, sus2, sus4, dim, aug, m7b5, 6, add9.
+    /// Level 1: major, minor, power chord. Level 2: 7, M7, m7, sus2, sus4, 7sus4, dim, aug, m7b5, 6, add9.
     /// </summary>
     public static ChordCatalog Default { get; } = new(
     [
@@ -48,6 +48,8 @@ public sealed class ChordCatalog
         new ChordType("m7", [0, 3, 7, 10], 2, SimplifiesTo: "m", OptionalFifth: true),
         new ChordType("sus2", [0, 2, 7], 2, SimplifiesTo: ""),
         new ChordType("sus4", [0, 5, 7], 2, SimplifiesTo: ""),
+        // A D E G = A7sus4. No optional 5th: A D G would tie with Dsus4/A.
+        new ChordType("7sus4", [0, 5, 7, 10], 2, SimplifiesTo: "sus4"),
         new ChordType("dim", [0, 3, 6], 2, SimplifiesTo: "m"),
         new ChordType("aug", [0, 4, 8], 2, SimplifiesTo: ""),
         new ChordType("m7b5", [0, 3, 6, 10], 2, SimplifiesTo: "m"),

@@ -384,9 +384,9 @@
                                         <Slider Minimum="0" Maximum="30" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding InputGainDb}" ToolTip="ギターの音が小さいときに上げます（録音中も変更可）"/>
                                     </StackPanel>
 
-                                    <!-- 小節に合わせる: records to the drum editor's pattern and shows a chord sheet bar by bar -->
+                                    <!-- 小節に合わせる: records to the drum editor's pattern and shows bar lines in the timeline -->
                                     <CheckBox Style="{StaticResource SettingCheckBox}" Margin="0,18,0,0" Content="録音中にドラムを鳴らす" IsChecked="{Binding PlayDrumsWhileRecording}" IsEnabled="{Binding IsIdle}" Visibility="{Binding IsTempoAvailable, Converter={StaticResource BoolToVisibility}}" ToolTip="録音開始と同時にドラム編集のパターン（ドラム・メトロノーム）を先頭から鳴らし、録音を止めると止めます"/>
-                                    <CheckBox Style="{StaticResource SettingCheckBox}" Margin="0,10,0,0" Content="小節に合わせる（コード譜を作る）" IsChecked="{Binding SyncToBars}" IsEnabled="{Binding IsIdle}" Visibility="{Binding IsTempoAvailable, Converter={StaticResource BoolToVisibility}}" ToolTip="録音中に鳴らすドラムの BPM・拍子で、小節ごとのコード譜を作ります（ドラムも鳴らします）"/>
+                                    <CheckBox Style="{StaticResource SettingCheckBox}" Margin="0,10,0,0" Content="小節に合わせる" IsChecked="{Binding SyncToBars}" IsEnabled="{Binding IsIdle}" Visibility="{Binding IsTempoAvailable, Converter={StaticResource BoolToVisibility}}" ToolTip="ドラム編集の BPM・拍子で、タイムラインに小節線を表示します（ドラムを鳴らさない場合は、録音の開始位置が 1 小節目です）"/>
                                     <TextBlock Margin="0,6,0,0" FontSize="13" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" Visibility="{Binding PlayDrumsWhileRecording, Converter={StaticResource BoolToVisibility}}">
                                         <Run Text="{Binding TempoText, Mode=OneWay}" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondary}"/><Run Text="  ドラム編集の BPM・拍子で鳴らします"/>
                                     </TextBlock>
@@ -454,7 +454,7 @@
                                     <ComboBox Style="{StaticResource ThemedComboBox}" ItemsSource="{Binding CapoOptions}" DisplayMemberPath="Label" SelectedValuePath="Value" SelectedValue="{Binding Capo}" ToolTip="カポを付けると、タイムラインに「押さえる形」も表示します"/>
 
                                     <!-- Degrees of the estimated key (Ⅰ, Ⅵm …) below the chord names -->
-                                    <CheckBox Style="{StaticResource SettingCheckBox}" Margin="0,20,0,0" Content="ディグリーを表示（コード名の下）" IsChecked="{Binding ShowDegrees}" ToolTip="推定したキー（移調後）を基準に、タイムラインとコード譜のコード名の下にディグリーを表示します"/>
+                                    <CheckBox Style="{StaticResource SettingCheckBox}" Margin="0,20,0,0" Content="ディグリーを表示（コード名の下）" IsChecked="{Binding ShowDegrees}" ToolTip="推定したキー（移調後）を基準に、タイムラインのコード名の下にディグリーを表示します"/>
                                     <StackPanel Margin="0,10,0,0" Visibility="{Binding ShowDegrees, Converter={StaticResource BoolToVisibility}}">
                                         <TextBlock Text="マイナーキーの基準" FontSize="13" Margin="0,0,0,4" Foreground="{DynamicResource TextMuted}"/>
                                         <ComboBox Style="{StaticResource ThemedComboBox}" ItemsSource="{Binding MinorDegreeBases}" SelectedItem="{Binding SelectedMinorDegreeBase}" DisplayMemberPath="Label" ToolTip="マイナーキーの曲で、どの音を Ⅰ にするか（メジャーキーの曲では表示は変わりません）"/>
@@ -498,9 +498,27 @@
                             <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                                 <StackPanel Margin="24,0,24,28">
                                     <TextBlock Text="チューニング" FontSize="18" Margin="0,20,0,12" Foreground="{DynamicResource TextPrimary}"/>
-                                    <ComboBox Style="{StaticResource ThemedComboBox}" ItemsSource="{Binding Tunings}" SelectedItem="{Binding SelectedTuning}" IsEnabled="{Binding IsIdle}" ToolTip="基準ピッチ（現在は表示のみ。解析は 440Hz 固定です）"/>
+                                    <ComboBox Style="{StaticResource ThemedComboBox}" ItemsSource="{Binding Tunings}" SelectedItem="{Binding SelectedTuning}" DisplayMemberPath="Label" IsEnabled="{Binding IsIdle}" ToolTip="ギターを合わせた基準ピッチ（A の音）。440Hz 以外は解析の前に 440Hz に合わせ直すので、半音の間と判断されにくくなります"/>
 
-                                    <CheckBox Style="{StaticResource SettingCheckBox}" Margin="0,20,0,0" Content="音作りした音（歪み）" IsChecked="{Binding IsToneShaped}" IsEnabled="{Binding IsIdle}" ToolTip="歪ませた音向け。歪みで弱くなった弾いた音も拾うように、音の検出の条件を緩めます（次の解析から有効）"/>
+                                    <TextBlock Text="検出の感度" FontSize="18" Margin="0,20,0,12" Foreground="{DynamicResource TextPrimary}"/>
+                                    <ComboBox Style="{StaticResource ThemedComboBox}" ItemsSource="{Binding Sensitivities}" SelectedItem="{Binding SelectedSensitivity}" DisplayMemberPath="Label" IsEnabled="{Binding IsIdle}"
+                                              ToolTip="音をどれだけ拾うか。音を拾いすぎるときは厳しめ、音が足りず N.C. が多いときは緩めにします（次の解析から有効）"/>
+                                    <TextBlock Text="{Binding SelectedSensitivity.Description}" FontSize="12" Margin="2,6,0,0" TextWrapping="Wrap" Foreground="{DynamicResource TextMuted}"/>
+
+                                    <TextBlock Text="判定方式" FontSize="18" Margin="0,20,0,12" Foreground="{DynamicResource TextPrimary}"/>
+                                    <ComboBox Style="{StaticResource ThemedComboBox}" ItemsSource="{Binding Pipelines}" SelectedItem="{Binding SelectedPipeline}" DisplayMemberPath="Label" IsEnabled="{Binding IsIdle}"
+                                              ToolTip="コードをどの単位で判定するか（次の解析から有効）"/>
+                                    <TextBlock Text="{Binding SelectedPipeline.Description}" FontSize="12" Margin="2,6,0,0" TextWrapping="Wrap" Foreground="{DynamicResource TextMuted}"/>
+
+                                    <TextBlock Text="切り替えの速さ（拍ごと）" FontSize="18" Margin="0,20,0,12" Foreground="{DynamicResource TextPrimary}"/>
+                                    <ComboBox Style="{StaticResource ThemedComboBox}" ItemsSource="{Binding ChangeSpeedOptions}" SelectedItem="{Binding SelectedChangeSpeed}" DisplayMemberPath="Label" IsEnabled="{Binding IsIdle}"
+                                              ToolTip="拍ごとの判定でコードがどれだけ変わりやすいか。解析済みの曲はすぐに表示が変わります（解析し直しません）"/>
+                                    <TextBlock Text="{Binding SelectedChangeSpeed.Description}" FontSize="12" Margin="2,6,0,0" TextWrapping="Wrap" Foreground="{DynamicResource TextMuted}"/>
+
+                                    <TextBlock Text="コード名の表し方" FontSize="18" Margin="0,20,0,12" Foreground="{DynamicResource TextPrimary}"/>
+                                    <ComboBox Style="{StaticResource ThemedComboBox}" ItemsSource="{Binding ChordNameStyles}" SelectedItem="{Binding SelectedChordNameStyle}" DisplayMemberPath="Label"
+                                              ToolTip="コード名の付け方（表示だけが変わり、解析し直しません）"/>
+                                    <TextBlock Text="{Binding SelectedChordNameStyle.Description}" FontSize="12" Margin="2,6,0,0" TextWrapping="Wrap" Foreground="{DynamicResource TextMuted}"/>
                                     <CheckBox Style="{StaticResource SettingCheckBox}" Margin="0,14,0,0" Content="音源分離（Demucs）して解析" IsChecked="{Binding UseSourceSeparation}" IsEnabled="{Binding IsSeparationAvailable}" ToolTip="{Binding SeparationToolTip}" ToolTipService.ShowOnDisabled="True"/>
                                     <ComboBox Style="{StaticResource ThemedComboBox}" Height="44" FontSize="16" Margin="30,10,0,0" ItemsSource="{Binding Stems}" SelectedItem="{Binding SelectedStem}" DisplayMemberPath="Label" IsEnabled="{Binding UseSourceSeparation}" ToolTip="音源分離のあとに解析するトラック（ファイルを開いたときに有効）"/>
 
@@ -514,6 +532,8 @@
                                             <ComboBox Style="{StaticResource SmallComboBox}" ItemsSource="{Binding InputDevices}" SelectedIndex="{Binding SelectedDeviceIndex}" IsEnabled="{Binding IsIdle}" ToolTip="録音する入力デバイス（ギターをつないだオーディオインターフェース）"/>
                                             <CheckBox Style="{StaticResource DevCheckBox}" Margin="0,6,0,6" Content="クロマ方式で解析（比較用）" IsChecked="{Binding UseChroma}" IsEnabled="{Binding IsIdle}" ToolTip="Basic Pitch を使わず、12音の強さ（クロマ）からコードを判定します。今の方式と結果を比べるために使います（次の解析から有効。「音作りした音」の設定は効きません）"/>
                                             <Button Style="{StaticResource SmallButton}" Content="音のリストをCSV保存…" Command="{Binding ExportNotesCommand}" ToolTip="公式Python版との比較用（tools/compare_notes.py）"/>
+                                            <Button Style="{StaticResource SmallButton}" Content="診断ログをCSV保存…" Command="{Binding ExportDiagnosticsCommand}" Margin="0,6,0,0"
+                                                    ToolTip="コードの区間ごとに、各音の強さ・鳴り始め・倍音とみなしたか・どの基準で落ちたか（またはAIがどれだけ聞き取ったか）を記録します。弾いたはずの音がどこで落ちたかを調べるときに"/>
                                             <Button Style="{StaticResource SmallButton}" Content="解析をキャンセル" Command="{Binding CancelAnalysisCommand}" Visibility="{Binding IsAnalyzing, Converter={StaticResource BoolToVisibility}}"/>
                                         </StackPanel>
                                     </Expander>
@@ -523,24 +543,11 @@
                     </TabControl>
                 </Border>
 
-                <!-- Timeline on top, chord sheet in the remaining space, fretboard panel fixed at the bottom
-                     (it grows upwards and the chord sheet gives way) -->
+                <!-- Timeline on top, fretboard panel fixed at the bottom (it grows upwards and the timeline gives way). -->
                 <Grid Grid.Column="2" x:Name="RightColumn" SizeChanged="OnFretboardSpaceChanged">
                 <Grid.RowDefinitions>
-                    <!-- Timeline and chord sheet share the space above the panel (the timeline gets more) and shrink as it grows -->
-                    <RowDefinition Height="2*"/>
-                    <RowDefinition>
-                        <RowDefinition.Style>
-                            <Style TargetType="RowDefinition">
-                                <Setter Property="Height" Value="*"/>
-                                <Style.Triggers>
-                                    <DataTrigger Binding="{Binding HasBars}" Value="False">
-                                        <Setter Property="Height" Value="0"/>
-                                    </DataTrigger>
-                                </Style.Triggers>
-                            </Style>
-                        </RowDefinition.Style>
-                    </RowDefinition>
+                    <!-- The timeline takes the space above the panel and shrinks as it grows -->
+                    <RowDefinition Height="*"/>
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
                 <!-- Timeline -->
@@ -604,6 +611,28 @@
                             <TextBlock FontSize="13" Foreground="{DynamicResource TextMuted}" TextTrimming="CharacterEllipsis">
                                 <Run Text="{Binding SourceName, Mode=OneWay}"/><Run Text="  "/><Run Text="{Binding SummaryText, Mode=OneWay}"/>
                             </TextBlock>
+                            <!-- Legend: what the faded chord colours mean (正確さ) -->
+                            <WrapPanel Margin="0,6,0,0" Visibility="{Binding HasChords, Converter={StaticResource BoolToVisibility}}">
+                                <WrapPanel.Resources>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="FontSize" Value="12"/>
+                                        <Setter Property="Foreground" Value="{DynamicResource TextMuted}"/>
+                                        <Setter Property="VerticalAlignment" Value="Center"/>
+                                        <Setter Property="Margin" Value="5,0,14,0"/>
+                                    </Style>
+                                </WrapPanel.Resources>
+                                <TextBlock Text="コードの色は正確さ：" Margin="0,0,6,0"/>
+                                <Border Width="22" Height="12" CornerRadius="3" VerticalAlignment="Center" Background="{x:Static vm:ChordRowViewModel.LegendHigh}"/>
+                                <TextBlock Text="70%以上"/>
+                                <Border Width="22" Height="12" CornerRadius="3" VerticalAlignment="Center" Background="{x:Static vm:ChordRowViewModel.LegendMid}"/>
+                                <TextBlock Text="40〜70%（薄い）"/>
+                                <Grid Width="22" Height="12" VerticalAlignment="Center">
+                                    <Border CornerRadius="3" Background="{x:Static vm:ChordRowViewModel.LegendLow}"/>
+                                    <Rectangle RadiusX="3" RadiusY="3" Stroke="#E0A030" StrokeThickness="1" StrokeDashArray="2 1"/>
+                                </Grid>
+                                <TextBlock Text="40%未満（さらに薄く、点線と ?）"/>
+                                <TextBlock Text="停止中は 70%未満のコードに正確さ％と候補を表示します" Margin="0"/>
+                            </WrapPanel>
                         </StackPanel>
 
                         <Grid>
@@ -614,7 +643,19 @@
                             <Grid x:Name="TimelineGrid" Width="{Binding TimelineWidth}" HorizontalAlignment="Left" SizeChanged="OnTimelineGridSizeChanged">
                                 <Grid.RowDefinitions>
                                     <RowDefinition Height="44"/>
-                                    <RowDefinition Height="2*"/>
+                                    <!-- Chords: a low block, and under a doubtful one its candidates (候補) while stopped -->
+                                    <RowDefinition>
+                                        <RowDefinition.Style>
+                                            <Style TargetType="RowDefinition">
+                                                <Setter Property="Height" Value="176"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsTimelineCompact}" Value="True">
+                                                        <Setter Property="Height" Value="92"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </RowDefinition.Style>
+                                    </RowDefinition>
                                     <!-- Detected notes: hidden while the timeline is low (compact) -->
                                     <RowDefinition>
                                         <RowDefinition.Style>
@@ -714,72 +755,98 @@
                                     </ItemsControl.ItemContainerStyle>
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate DataType="{x:Type vm:ChordRowViewModel}">
-                                            <!-- Fills the chord row; smaller text (name, degree, shape only) while the timeline is low -->
-                                            <Border Width="{Binding Width}" Height="{Binding ActualHeight, RelativeSource={RelativeSource AncestorType=ItemsControl}}" Background="{Binding Color}" CornerRadius="6" ToolTip="{Binding ToolTip}" Cursor="Hand" MouseLeftButtonUp="OnChordClicked">
-                                                <Border.Style>
-                                                    <Style TargetType="Border">
-                                                        <Setter Property="Padding" Value="10,6"/>
-                                                        <Style.Triggers>
-                                                            <DataTrigger Binding="{Binding DataContext.IsTimelineCompact, RelativeSource={RelativeSource AncestorType=ItemsControl}}" Value="True">
-                                                                <Setter Property="Padding" Value="8,3"/>
-                                                            </DataTrigger>
-                                                        </Style.Triggers>
-                                                    </Style>
-                                                </Border.Style>
-                                                <StackPanel>
-                                                    <TextBlock Text="{Binding Name}" Foreground="White" FontWeight="Bold" TextTrimming="CharacterEllipsis">
-                                                        <TextBlock.Style>
-                                                            <Style TargetType="TextBlock">
-                                                                <Setter Property="FontSize" Value="24"/>
-                                                                <Style.Triggers>
-                                                                    <DataTrigger Binding="{Binding DataContext.IsTimelineCompact, RelativeSource={RelativeSource AncestorType=ItemsControl}}" Value="True">
-                                                                        <Setter Property="FontSize" Value="18"/>
-                                                                    </DataTrigger>
-                                                                </Style.Triggers>
-                                                            </Style>
-                                                        </TextBlock.Style>
-                                                    </TextBlock>
-                                                    <!-- コード名＋ディグリー: the degree below the name -->
-                                                    <TextBlock Text="{Binding Degree}" Foreground="#F0FFFFFF" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Visibility="{Binding HasDegree, Converter={StaticResource BoolToVisibility}}">
-                                                        <TextBlock.Style>
-                                                            <Style TargetType="TextBlock">
-                                                                <Setter Property="FontSize" Value="15"/>
-                                                                <Style.Triggers>
-                                                                    <DataTrigger Binding="{Binding DataContext.IsTimelineCompact, RelativeSource={RelativeSource AncestorType=ItemsControl}}" Value="True">
-                                                                        <Setter Property="FontSize" Value="12"/>
-                                                                    </DataTrigger>
-                                                                </Style.Triggers>
-                                                            </Style>
-                                                        </TextBlock.Style>
-                                                    </TextBlock>
-                                                    <TextBlock Text="{Binding StartText}" Foreground="#E0FFFFFF" FontSize="12" Margin="0,2,0,0" TextTrimming="CharacterEllipsis">
-                                                        <TextBlock.Style>
-                                                            <Style TargetType="TextBlock">
-                                                                <Style.Triggers>
-                                                                    <DataTrigger Binding="{Binding DataContext.IsTimelineCompact, RelativeSource={RelativeSource AncestorType=ItemsControl}}" Value="True">
+                                            <!-- One line (name + degree + capo shape). Only the background fades with the confidence (正確さ); the text stays white.
+                                                 Below 70 %, while stopped: the % inside the block and up to two other readings (候補) under it. -->
+                                            <StackPanel Width="{Binding Width}">
+                                                <Grid ToolTip="{Binding ToolTip}" Cursor="Hand" MouseLeftButtonUp="OnChordClicked">
+                                                    <Grid.Style>
+                                                        <Style TargetType="Grid">
+                                                            <Setter Property="Height" Value="96"/>
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding DataContext.IsTimelineCompact, RelativeSource={RelativeSource AncestorType=ItemsControl}}" Value="True">
+                                                                    <Setter Property="Height" Value="80"/>
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </Grid.Style>
+                                                    <Border Background="{Binding Color}" CornerRadius="6" Padding="10,0,6,0">
+                                                        <DockPanel LastChildFill="True">
+                                                        <!-- Right side: the chord's own % (正確さ, only while stopped) and "?" below 40 % -->
+                                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                                            <TextBlock Text="{Binding PercentText}" Foreground="White" FontWeight="Bold" FontSize="13" VerticalAlignment="Center" Margin="6,1,0,0">
+                                                                <TextBlock.Style>
+                                                                    <Style TargetType="TextBlock">
                                                                         <Setter Property="Visibility" Value="Collapsed"/>
-                                                                    </DataTrigger>
-                                                                </Style.Triggers>
-                                                            </Style>
-                                                        </TextBlock.Style>
-                                                    </TextBlock>
-                                                    <!-- With a capo: the shape to fret -->
-                                                    <TextBlock Text="{Binding ShapeText}" Foreground="White" FontWeight="SemiBold" TextTrimming="CharacterEllipsis">
-                                                        <TextBlock.Style>
-                                                            <Style TargetType="TextBlock">
-                                                                <Setter Property="FontSize" Value="14"/>
-                                                                <Setter Property="Margin" Value="0,4,0,0"/>
-                                                                <Style.Triggers>
-                                                                    <DataTrigger Binding="{Binding DataContext.IsTimelineCompact, RelativeSource={RelativeSource AncestorType=ItemsControl}}" Value="True">
-                                                                        <Setter Property="FontSize" Value="12"/>
-                                                                        <Setter Property="Margin" Value="0"/>
-                                                                    </DataTrigger>
-                                                                </Style.Triggers>
-                                                            </Style>
-                                                        </TextBlock.Style>
-                                                    </TextBlock>
-                                                </StackPanel>
-                                            </Border>
+                                                                        <Style.Triggers>
+                                                                            <MultiDataTrigger>
+                                                                                <MultiDataTrigger.Conditions>
+                                                                                    <Condition Binding="{Binding ShowConfidence}" Value="True"/>
+                                                                                    <Condition Binding="{Binding DataContext.IsPlaying, RelativeSource={RelativeSource AncestorType=ItemsControl}}" Value="False"/>
+                                                                                </MultiDataTrigger.Conditions>
+                                                                                <Setter Property="Visibility" Value="Visible"/>
+                                                                            </MultiDataTrigger>
+                                                                        </Style.Triggers>
+                                                                    </Style>
+                                                                </TextBlock.Style>
+                                                            </TextBlock>
+                                                            <Border Width="16" Height="16" CornerRadius="8" Background="#E0A030" VerticalAlignment="Center" Margin="6,0,0,0" IsHitTestVisible="False"
+                                                                    Visibility="{Binding IsLowConfidence, Converter={StaticResource BoolToVisibility}}">
+                                                                <TextBlock Text="?" FontSize="11" FontWeight="Bold" Foreground="#1B2230" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                            </Border>
+                                                        </StackPanel>
+                                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" ClipToBounds="True">
+                                                            <TextBlock Text="{Binding Name}" Foreground="White" FontWeight="Bold" VerticalAlignment="Center">
+                                                                <TextBlock.Style>
+                                                                    <Style TargetType="TextBlock">
+                                                                        <Setter Property="FontSize" Value="20"/>
+                                                                        <Style.Triggers>
+                                                                            <DataTrigger Binding="{Binding DataContext.IsTimelineCompact, RelativeSource={RelativeSource AncestorType=ItemsControl}}" Value="True">
+                                                                                <Setter Property="FontSize" Value="17"/>
+                                                                            </DataTrigger>
+                                                                        </Style.Triggers>
+                                                                    </Style>
+                                                                </TextBlock.Style>
+                                                            </TextBlock>
+                                                            <TextBlock Text="{Binding Degree}" Foreground="#F0FFFFFF" FontWeight="SemiBold" FontSize="13" Margin="8,3,0,0" VerticalAlignment="Center"
+                                                                       Visibility="{Binding HasDegree, Converter={StaticResource BoolToVisibility}}"/>
+                                                            <!-- With a capo: the shape to fret -->
+                                                            <TextBlock Text="{Binding ShapeLabel}" Foreground="White" FontWeight="SemiBold" FontSize="13" Margin="8,3,0,0" VerticalAlignment="Center"/>
+                                                        </StackPanel>
+                                                        </DockPanel>
+                                                    </Border>
+                                                    <!-- Below 40 %: dashed outline (the "?" is inside the block) -->
+                                                    <Rectangle RadiusX="6" RadiusY="6" Stroke="#E0A030" StrokeThickness="1.5" StrokeDashArray="3 2" IsHitTestVisible="False"
+                                                               Visibility="{Binding IsLowConfidence, Converter={StaticResource BoolToVisibility}}"/>
+                                                </Grid>
+                                                <!-- Other readings (候補) under a doubtful chord: only while stopped and not compact -->
+                                                <ItemsControl ItemsSource="{Binding Alternatives}" Margin="0,4,0,0">
+                                                    <ItemsControl.Style>
+                                                        <Style TargetType="ItemsControl">
+                                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                                            <Style.Triggers>
+                                                                <MultiDataTrigger>
+                                                                    <MultiDataTrigger.Conditions>
+                                                                        <Condition Binding="{Binding ShowConfidence}" Value="True"/>
+                                                                        <Condition Binding="{Binding DataContext.IsPlaying, RelativeSource={RelativeSource AncestorType=ItemsControl}}" Value="False"/>
+                                                                        <Condition Binding="{Binding DataContext.IsTimelineCompact, RelativeSource={RelativeSource AncestorType=ItemsControl}}" Value="False"/>
+                                                                    </MultiDataTrigger.Conditions>
+                                                                    <Setter Property="Visibility" Value="Visible"/>
+                                                                </MultiDataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </ItemsControl.Style>
+                                                    <ItemsControl.ItemTemplate>
+                                                            <DataTemplate DataType="{x:Type vm:ChordAlternative}">
+                                                                <Border BorderBrush="{DynamicResource TextMuted}" BorderThickness="1.5" CornerRadius="14" Padding="10,4" Margin="0,2,0,0">
+                                                                    <TextBlock TextTrimming="CharacterEllipsis" FontSize="16">
+                                                                        <Run Text="{Binding Name, Mode=OneWay}" Foreground="{DynamicResource TextPrimary}"/>
+                                                                        <Run Text="{Binding PercentText, Mode=OneWay}" Foreground="{DynamicResource TextMuted}"/>
+                                                                    </TextBlock>
+                                                                </Border>
+                                                            </DataTemplate>
+                                                    </ItemsControl.ItemTemplate>
+                                                </ItemsControl>
+                                            </StackPanel>
                                         </DataTemplate>
                                     </ItemsControl.ItemTemplate>
                                 </ItemsControl>
@@ -865,7 +932,7 @@
                 </Border>
 
                 <!-- Fretboard panel (指板), opened with the button in the timeline header: chord form / scale tabs -->
-                <Border x:Name="FretboardCard" Grid.Row="2" ClipToBounds="True" VerticalAlignment="Bottom" SizeChanged="OnFretboardSpaceChanged"
+                <Border x:Name="FretboardCard" Grid.Row="1" ClipToBounds="True" VerticalAlignment="Bottom" SizeChanged="OnFretboardSpaceChanged"
                         Visibility="{Binding IsFretboardOpen, Converter={StaticResource BoolToVisibility}}">
                     <Border.Style>
                         <Style TargetType="Border" BasedOn="{StaticResource Card}">
@@ -952,6 +1019,7 @@
                                     <TextBlock Text="{Binding NowPlayingState}" FontSize="12" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" Margin="0,1,10,0"/>
                                     <TextBlock Text="{Binding NowPlayingChord}" FontSize="22" FontWeight="Bold" Foreground="{DynamicResource TextPrimary}" VerticalAlignment="Center"/>
                                     <TextBlock Text="{Binding NowPlayingDegree}" FontSize="14" Foreground="{DynamicResource KeyBadgeLabel}" VerticalAlignment="Center" Margin="8,3,0,0"/>
+                                    <TextBlock Text="{Binding NowPlayingConfidence}" FontSize="12" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" Margin="8,2,0,0"/>
                                     <TextBlock FontSize="12" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" Margin="6,2,0,0">
                                         <Run Text="・"/><Run Text="{Binding NowPlayingTime, Mode=OneWay}"/>
                                     </TextBlock>
@@ -1122,48 +1190,6 @@
                     </DockPanel>
                 </Border>
 
-                <!-- Chord sheet: one cell per bar (shown for takes recorded with 小節に合わせる) -->
-                <Border x:Name="BarSheetCard" Grid.Row="1" Style="{StaticResource Card}" Margin="0,16,0,0" ClipToBounds="True" Visibility="{Binding HasBars, Converter={StaticResource BoolToVisibility}}">
-                    <DockPanel>
-                        <Grid DockPanel.Dock="Top" Height="40" Margin="20,10,20,4">
-                            <TextBlock Text="コード譜（小節ごと）" Style="{StaticResource CardTitle}" VerticalAlignment="Center"/>
-                            <TextBlock HorizontalAlignment="Right" VerticalAlignment="Center" Text="{Binding BarSheetInfo}" FontSize="14" Foreground="{DynamicResource TextMuted}"/>
-                        </Grid>
-                        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="20,0,20,14">
-                            <ItemsControl ItemsSource="{Binding Bars}">
-                                <ItemsControl.ItemsPanel>
-                                    <ItemsPanelTemplate><UniformGrid Columns="4" VerticalAlignment="Top"/></ItemsPanelTemplate>
-                                </ItemsControl.ItemsPanel>
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate DataType="{x:Type vm:BarRowViewModel}">
-                                        <Border MinHeight="76" BorderBrush="{DynamicResource CardBorder}" BorderThickness="2,0,0,1" Padding="10,4,8,6" Background="Transparent" Cursor="Hand" ToolTip="{Binding ToolTip}" MouseLeftButtonUp="OnBarClicked">
-                                            <DockPanel>
-                                                <TextBlock DockPanel.Dock="Top" Text="{Binding Number}" FontSize="12" Foreground="{DynamicResource TextMuted}"/>
-                                                <ItemsControl ItemsSource="{Binding Slots}">
-                                                    <ItemsControl.ItemsPanel>
-                                                        <ItemsPanelTemplate><UniformGrid Rows="1"/></ItemsPanelTemplate>
-                                                    </ItemsControl.ItemsPanel>
-                                                    <ItemsControl.ItemTemplate>
-                                                        <DataTemplate DataType="{x:Type vm:BarSlotViewModel}">
-                                                            <StackPanel VerticalAlignment="Bottom">
-                                                                <StackPanel Orientation="Horizontal">
-                                                                    <TextBlock Text="{Binding Name}" FontSize="26" FontWeight="Bold" Foreground="{DynamicResource TextPrimary}" TextTrimming="CharacterEllipsis"/>
-                                                                    <TextBlock Text="{Binding ShapeText}" FontSize="13" Margin="6,0,0,5" VerticalAlignment="Bottom" Foreground="{DynamicResource TextSecondary}"/>
-                                                                </StackPanel>
-                                                                <!-- コード名＋ディグリー: the degree below the name -->
-                                                                <TextBlock Text="{Binding Sub}" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondary}" TextTrimming="CharacterEllipsis" Visibility="{Binding HasSub, Converter={StaticResource BoolToVisibility}}"/>
-                                                            </StackPanel>
-                                                        </DataTemplate>
-                                                    </ItemsControl.ItemTemplate>
-                                                </ItemsControl>
-                                            </DockPanel>
-                                        </Border>
-                                    </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
-                        </ScrollViewer>
-                    </DockPanel>
-                </Border>
                 </Grid>
 
             </Grid>

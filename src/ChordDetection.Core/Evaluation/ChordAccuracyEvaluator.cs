@@ -58,16 +58,19 @@ public sealed class ChordAccuracyEvaluator
         parser ??= new ChordNameParser();
         var labels = new List<ChordLabel>();
         int lineNo = 0;
+        bool firstData = true; // the header may follow comment lines (e.g. "# bpm=120")
         foreach (var raw in lines)
         {
             lineNo++;
             var line = raw.Trim();
             if (line.Length == 0 || line.StartsWith('#')) continue;
             var cols = line.Split(',', StringSplitOptions.TrimEntries);
+            bool isFirst = firstData;
+            firstData = false;
             if (cols.Length < 3) throw new FormatException($"{lineNo}行目: 「開始,終了,コード」の3列が必要です。");
             if (!double.TryParse(cols[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var start))
             {
-                if (lineNo == 1) continue; // header
+                if (isFirst) continue; // header
                 throw new FormatException($"{lineNo}行目: 開始時刻が数値ではありません。");
             }
             if (!double.TryParse(cols[1], NumberStyles.Float, CultureInfo.InvariantCulture, out var end))

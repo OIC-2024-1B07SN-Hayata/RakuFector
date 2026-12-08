@@ -1,0 +1,75 @@
+{
+  // Evaluation suite: datasets, pass rules and experiments. Run from the repository root:
+  //   dotnet run --project tests/ChordDetection.Evaluation -c Release -- --suite tests/ChordDetection.Evaluation/eval_suite.json
+  "guitarSetRoot": "datasets/guitarset",
+  "splicedRoot": "datasets/spliced",
+  "out": "eval_results/suite",
+  "goldenDir": "eval_results/suite/golden",
+  "golden": [ "own/code" ],
+
+  "thresholds": {
+    "splicedMinMeanGainPt": 1.0,
+    "splicedCiLowerAbovePt": 0.0,
+    "ownMinShareNotWorse": 0.7,
+    "ownEqualTolerancePt": 0.2,
+    "ownMaxSongLossPt": 5.0,
+    "ownMinSongs": 3,
+    "guitarSetMaxOverallLossPt": 0.5,
+    "guitarSetMaxGenreLossPt": 1.0,
+    "otherGuardMaxMeanLossPt": 0.5,
+    "bootstrapResamples": 1000,
+    "bootstrapSeed": 20261204,
+    "bootstrapLevel": 0.95
+  },
+
+  "metrics": {
+    "boundaryToleranceSeconds": 0.15,
+    "boundaryToleranceBeats": 0.5,
+    "flickerMaxBeats": 1.0,
+    "defaultBeatSeconds": 0.5
+  },
+
+  "spliced": {
+    "seed": 1204,
+    "songsPerSplit": 20,
+    "lengthSeconds": 30,
+    "marginSeconds": 0.05,
+    "crossfadeMs": 10,
+    "tempoTolerance": 0.05,
+    "patterns": [ "beat1", "beat2", "bar" ],
+    "tunePlayers": [ "00", "01", "02", "03" ],
+    "testPlayers": [ "04", "05" ]
+  },
+
+  "datasets": [
+    { "name": "guitarset", "kind": "guitarset", "split": "all", "tags": { "speed": "slow", "brushing": "unknown", "genre": "mixed" } },
+    { "name": "spliced-beat1-tune", "kind": "spliced", "pattern": "beat1", "split": "tune", "tags": { "speed": "fast", "brushing": "unknown", "genre": "mixed" } },
+    { "name": "spliced-beat1-test", "kind": "spliced", "pattern": "beat1", "split": "test", "tags": { "speed": "fast", "brushing": "unknown", "genre": "mixed" } },
+    { "name": "spliced-beat2-tune", "kind": "spliced", "pattern": "beat2", "split": "tune", "tags": { "speed": "fast", "brushing": "unknown", "genre": "mixed" } },
+    { "name": "spliced-beat2-test", "kind": "spliced", "pattern": "beat2", "split": "test", "tags": { "speed": "fast", "brushing": "unknown", "genre": "mixed" } },
+    { "name": "spliced-bar-tune", "kind": "spliced", "pattern": "bar", "split": "tune", "tags": { "speed": "slow", "brushing": "unknown", "genre": "mixed" } },
+    { "name": "spliced-bar-test", "kind": "spliced", "pattern": "bar", "split": "test", "tags": { "speed": "slow", "brushing": "unknown", "genre": "mixed" } },
+    { "name": "own", "kind": "own", "path": "datasets/own", "split": "test", "tags": { "speed": "fast", "brushing": "unknown", "genre": "mixed" } }
+  ],
+
+  "experiments": [
+    {
+      "name": "G: stay の決め方の比べ直し",
+      "baseline": "推奨値・固定0.97",
+      "targets": [ "spliced-beat1-test", "spliced-beat2-test", "own" ],
+      "guards": [ "guitarset", "spliced-bar-test" ],
+      "tuneOn": [ "spliced-beat1-tune", "spliced-beat2-tune" ],
+      "targetRule": "all",
+      "candidates": [
+        { "name": "推奨値・固定0.97", "stay": "fixed", "value": 0.97 },
+        { "name": "FromChanges gain=0.5", "stay": "fromChanges", "gain": 0.5 },
+        { "name": "Estimated（0.97から、priorは調整用で選ぶ）", "stay": "estimated", "startHigh": true, "chooseParameter": "prior", "choose": [ 8, 32, 128 ] },
+        { "name": "FromChanges gain=1（強め）", "stay": "fromChanges", "gain": 1.0 },
+        { "name": "FromChanges（gainは調整用で選ぶ）", "stay": "fromChanges", "chooseParameter": "gain", "choose": [ 0.1, 0.25, 0.5, 1.0 ] },
+        { "name": "固定0.85", "stay": "fixed", "value": 0.85, "reference": true },
+        { "name": "固定0.70", "stay": "fixed", "value": 0.70, "reference": true },
+        { "name": "固定0.50", "stay": "fixed", "value": 0.50, "reference": true }
+      ]
+    }
+  ]
+}

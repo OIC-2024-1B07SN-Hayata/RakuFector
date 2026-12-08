@@ -13,6 +13,15 @@ public sealed record NoteSegment(double StartSeconds, double EndSeconds, IReadOn
 {
     public double Duration => EndSeconds - StartSeconds;
 
+    /// <summary>
+    /// How much the segment sounds like a pitched stroke rather than a brush / mute stroke (see <see cref="Signal.StrokeQuality"/>);
+    /// null when not measured. Kept so the diagnostics can show why a segment was merged.
+    /// </summary>
+    public Signal.StrokeQualityInfo? Quality { get; init; }
+
+    /// <summary>Reliability of <see cref="Quality"/>, 1 when not measured.</summary>
+    public double Reliability => Quality?.Reliability ?? 1;
+
     public override string ToString() =>
         $"{StartSeconds:0.00}-{EndSeconds:0.00}s [{string.Join(" ", Notes.Select(n => PitchClasses.MidiName(n.Pitch)))}]";
 }
