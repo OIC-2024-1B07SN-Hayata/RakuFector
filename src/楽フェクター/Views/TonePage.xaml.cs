@@ -17,7 +17,7 @@ namespace FXForge.Views;
 
 public partial class TonePage : UserControl, INotifyPropertyChanged
 {
-    public bool FootswitchAssignmentMode { get; private set; } 
+    public bool FootswitchAssignmentMode { get; private set; }
 
     private bool CanDragEffect(EffectItem effect)
     {
@@ -933,17 +933,16 @@ public partial class TonePage : UserControl, INotifyPropertyChanged
             return;
         }
 
-        if (button.Tag is not EffectItem
-            {
-                CanMove: true
-            } effect ||
+       if (button.Tag is not EffectItem effect ||
+            !CanDragEffect(effect) ||
             Effects.IndexOf(effect) < 0)
+
         {
             ClearEffectPress();
             return;
         }
 
-        Point position = e.GetPosition(this);
+            Point position = e.GetPosition(this);
 
         double horizontalDistance =
             Math.Abs(position.X - _dragStart.X);
@@ -973,7 +972,9 @@ public partial class TonePage : UserControl, INotifyPropertyChanged
             DragDrop.DoDragDrop(
                 button,
                 data,
-                DragDropEffects.Move);
+                FootswitchAssignmentMode
+                ?DragDropEffects.Copy
+                :DragDropEffects.Move);
         }
         finally
         {
