@@ -119,6 +119,7 @@ public partial class DrumEditorView : UserControl
         Item("新規パターン", () => NewPattern(false)); Item("写真のデモパターンを開く", () => NewPattern(true));
         Item("保存   Ctrl+S", () => _ = Save(false)); Item("名前を付けて保存   Ctrl+Shift+S", () => _ = Save(true));
         Item("開く   Ctrl+O", () => Open(false));
+        Item("自動復旧データを開く…", OpenRecovery);
         Item("MIDIフォルダーから読み込み", () => OpenMidiFolder()); Item("書き出し（MIDI / WAV）", ChooseExport);
         menu.Items.Add(new Separator()); Item("音源を再読み込み", () => _ = PrepareAudio());
         AddAdvancedMenu(menu); AddPolishMenu(menu);
@@ -188,7 +189,7 @@ public partial class DrumEditorView : UserControl
                 var panel = new StackPanel { Margin = new Thickness(8, 2, 8, 4) };
                 var title = new Button { Content = $"{(int)instrument + 1} {d.Name}", HorizontalContentAlignment = HorizontalAlignment.Left, FontSize = 17, Padding = new Thickness(3, 3, 3, 3), Height = 36, Margin = new Thickness(0, 0, 0, 8), BorderThickness = new Thickness(0), Background = Brushes.Transparent, ToolTip = $"{d.Name}を選択・試聴" };
                 title.Height=24;title.Margin=new Thickness(0,0,0,2);
-                title.Click += (_, _) => SelectTrack(instrument); panel.Children.Add(title);
+                title.Click += (_, _) => SelectTrack(instrument); panel.Children.Add(CreateTrackKitHeader(title, instrument));
                 var buttons = new UniformGrid { Columns = 2 };
                 var toggle = new Button { Content = ((int)instrument + 1).ToString(), Height = 48, Margin = new Thickness(3, 0, 3, 0), Background = enabled ? Accent : Brush("#191D23"), Foreground = enabled ? Brush("#09251C") : Brush("#7D8692"), FontWeight = FontWeights.Bold, ToolTip = "有効／無効" };
                 toggle.Click += (_, _) => Change(p => { int index = p.Tracks.FindIndex(t => t.Instrument == instrument); p.Tracks[index] = p.Tracks[index] with { Enabled = !p.Tracks[index].Enabled }; });
@@ -437,16 +438,42 @@ public partial class DrumEditorView : UserControl
         if (dialog.ShowDialog(Window.GetWindow(this)) != true) return;
         await LoadFile(dialog.FileName, midi);
     }
-    async Task LoadFile(string fileName, bool midi)
+
+    async void OpenRecovery()
+    {
+        if (busy || preparingAudio || IsPlaying) return;
+        if (!ConfirmDiscard()) return;
+
+        var dialog = new OpenFileDialog
+        {
+            Title = "自動復旧データを開く",
+            Filter = "ドラム編集の復旧データ|*.json",
+            InitialDirectory = Directory.Exists(RecoveryStore.DefaultDirectory) ? RecoveryStore.DefaultDirectory : ""
+        };
+        if (dialog.ShowDialog(Window.GetWindow(this)) == true)
+            await LoadFile(dialog.FileName, false, recovery: true);
+    }
+    async Task LoadFile(string fileName, bool midi, bool recovery = false)
     {
         busy = true; IsEnabled = false; UpdateTransport();
         try
         {
             Pattern loaded; bool migrated = false;
-            if (midi) { var result = await Task.Run(() => MidiCodec.Load(fileName)); loaded = result.Pattern; if (!Confirm(result.Report)) return; }
+            if (recovery)
+            {
+                var record = await Task.Run(() => RecoveryStore.Load(fileName));
+                if (record.RemovedSwing && !Confirm("復旧データのSwingを解除して読み込みます。音符ごとの微調整は保持します。続けますか？")) return;
+                loaded = record.Pattern;
+            }
+            else if (midi) { var result = await Task.Run(() => MidiCodec.Load(fileName)); loaded = result.Pattern; if (!Confirm(result.Report)) return; }
             else { var result = await Task.Run(() => PatternStore.LoadWithMetadata(fileName)); loaded = result.Pattern; migrated = result.Migrated; if(result.RemovedSwing && !Confirm("旧版のSwingを解除し、均等な刻みで読み込みます。音符ごとの微調整は保持します。続けますか？")) return; }
-            ResetRange();editor.Load(loaded); solo = 0; path = midi || migrated ? null : fileName; baseline = midi || migrated ? "" : P.EditFingerprint(); SetSelected(null);
-            if (migrated) { suggestedSaveName = System.IO.Path.GetFileNameWithoutExtension(System.IO.Path.GetFileNameWithoutExtension(fileName)) + "-v14.drum.json"; Hint.Text = "旧版をversion 14へ移行しました。旧アプリでは開けないため、新しい名前で保存してください。"; }
+            ResetRange();editor.Load(loaded); solo = 0; path = midi || migrated || recovery ? null : fileName; baseline = midi || migrated || recovery ? "" : P.EditFingerprint(); SetSelected(null);
+            if (recovery)
+            {
+                suggestedSaveName = MidiFolder.SuggestedName(loaded.Name).Replace(".mid", ".drum.json", StringComparison.Ordinal);
+                Hint.Text = "自動復旧データを読み込みました。通常の保存で新しいパターンファイルを作成できます。";
+            }
+            else if (migrated) { suggestedSaveName = System.IO.Path.GetFileNameWithoutExtension(System.IO.Path.GetFileNameWithoutExtension(fileName)) + "-v14.drum.json"; Hint.Text = "旧版をversion 14へ移行しました。旧アプリでは開けないため、新しい名前で保存してください。"; }
             else suggestedSaveName = null;
             Refresh();
         }

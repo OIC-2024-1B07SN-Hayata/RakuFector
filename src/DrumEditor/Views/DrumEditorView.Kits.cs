@@ -1,3 +1,6 @@
+using DrumEditor.Controls;
+using System.Windows.Controls;
+using System.Windows;
 using DrumEditor.Audio;
 
 using DrumEditor.Domain;
@@ -51,4 +54,50 @@ public partial class DrumEditorView
             Hint.Text = ex.Message;
         }
     }
+
+    DockPanel CreateTrackKitHeader(Button title, Instrument instrument)
+    {
+        var track = P.Tracks.First(t => t.Instrument == instrument);
+        var kit = new Button
+        {
+            Content = "キット", Height = 24, Padding = new Thickness(4, 0, 4, 0),
+            ToolTip = track.KitId is null
+                ? "トラックのキット：基本キットに従う"
+                : $"トラックのキット：{DrumKits.All.FirstOrDefault(k => k.Id == track.KitId).Name ?? track.KitId}"
+        };
+        kit.Click += (_, _) => Safe(() => EditTrackKit(instrument));
+        var header = new DockPanel { Margin = new Thickness(0, 0, 0, 2) };
+        title.Margin = new Thickness(0);
+        DockPanel.SetDock(kit, Dock.Right);
+        header.Children.Add(kit);
+        header.Children.Add(title);
+        return header;
+    }
+
+    void EditTrackKit(Instrument instrument)
+    {
+        if (IsPlaying || busy || preparingAudio)
+        {
+            Hint.Text = "停止してからトラックのキットを変更してください。";
+            return;
+        }
+
+        string?[] ids = [null, .. DrumKits.All.Select(k => k.Id)];
+        string[] names = ["基本キットに従う", .. DrumKits.All.Select(k => k.Name)];
+        int index = P.Tracks.FindIndex(t => t.Instrument == instrument);
+        string? previous = P.Tracks[index].KitId;
+        string name = InstrumentCatalog.Get(instrument).Name;
+        var dialog = new OptionsDialog($"トラックのキット · {name}") { Owner = Window.GetWindow(this) };
+        dialog.Choice("kit", "使用するキット", names, Math.Max(0, Array.IndexOf(ids, previous)));
+        if (dialog.ShowDialog() != true) return;
+
+        string? selected = ids[dialog.Choice("kit")];
+        if (selected == previous) return;
+        var candidate = P.Copy();
+        candidate.Tracks[index] = candidate.Tracks[index] with { KitId = selected };
+        ResolveKit(candidate, loadedKits);
+        Change(p => p.Tracks[index] = candidate.Tracks[index]);
+        Hint.Text = $"{name}のキット：{names[dialog.Choice("kit")]}";
+    }
 }
+
