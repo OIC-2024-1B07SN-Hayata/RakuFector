@@ -22,27 +22,53 @@ public partial class FootswitchPage : UserControl, INotifyPropertyChanged
         "LOOP3"
     ];
 
-    public string[] Assignments { get; } =
-    [
-        "-- NONE --",
-        "SD-1 ON/OFF",
-        "AMP ON/OFF",
-        "RAT ON/OFF",
-        "Delay ON/OFF",
-        "Reverb ON/OFF",
-        "Distortion ON/OFF",
-        "Drive B ON/OFF",
-        "Chorus ON/OFF",
-        "Next Preset",
-        "Previous Preset",
-        "Preset 1",
-        "Preset 2",
-        "Preset 3",
-        "Preset 4",
-        "Preset 5",
-        "Tuner",
-        .. LoopAssignments
-    ];
+   public ObservableCollection<string> Assignments { get; } =
+        new()
+        {
+            "-- NONE --"
+        };
+
+    public void LoadEffectAssignments(
+        ObservableCollection<EffectItem> effects)
+    {
+        Assignments.Clear();
+        Assignments.Add("-- NONE --");
+
+        foreach (var effect in effects)
+        {
+            if(effect.SlotName is "INPUT" or "OUTPUT")
+                continue;
+
+            if (effect.AvailablePresets.Count > 0)
+            {
+                foreach (var preset in effect.AvailablePresets)
+                {
+                    string name = effect.SlotName == "DELAY"
+                        ?$"{preset.ShortName} Delay"
+                        : preset.ShortName;
+
+                    if (!Assignments.Contains(name))
+                        Assignments.Add(name);
+                }
+            }
+            else
+            {
+               if (!Assignments.Contains(effect.ShortName))
+                    Assignments.Add(effect.ShortName);
+            }
+        }
+
+        Assignments.Add("Next Preset");
+        Assignments.Add("Previous Preset");
+
+        for (int i = 1; i <= 5; i++)
+         Assignments.Add($"Preset{i}");
+        Assignments.Add("Tuner");
+
+        foreach (var loop in LoopAssignments)
+            Assignments.Add(loop);
+        
+    }
 
     public int[] PhysicalCounts { get; } =
         Enumerable.Range(1, 10).ToArray();
@@ -156,10 +182,10 @@ public partial class FootswitchPage : UserControl, INotifyPropertyChanged
     {
         return effect.SlotName switch
         {
-            "DRIVE A" => "Distortion ON/OFF",
-            "DRIVE B" => "Drive B ON/OFF",
-            "AMP" => "AMP ON/OFF",
-            "DELAY" => "Delay ON/OFF",
+            "DRIVE A" => effect.ShortName,
+            "DRIVE B" => effect.ShortName,
+            "AMP" => effect.ShortName,
+            "DELAY" => $"{effect.ShortName} Delay",
             _ => null
         };
     }
