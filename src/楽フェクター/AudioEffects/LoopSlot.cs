@@ -6,6 +6,8 @@ namespace FXForge.AudioEffects;
 
 internal sealed class LoopSlot
 {
+    private const int MaxRecordingSeconds = 60;
+
     private enum Mode { Idle, Counting, Recording, PendingSave, Playing }
 
     private readonly object gate = new();
@@ -75,7 +77,7 @@ internal sealed class LoopSlot
 
         if (overwrite || !File.Exists(path))
         {
-            var buffer = new short[checked(rate * 180)];
+            var buffer = new short[checked(rate * MaxRecordingSeconds)];
 
             lock (gate)
             {

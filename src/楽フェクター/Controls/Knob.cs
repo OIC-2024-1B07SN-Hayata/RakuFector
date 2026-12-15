@@ -1,4 +1,5 @@
-﻿using System;
+﻿
+using System;
 using System.Globalization;
 using System.Windows;
 using System.Windows.Input;
@@ -387,6 +388,7 @@ public sealed class Knob : FrameworkElement
             ActualWidth / 2,
             ActualHeight / 2);
 
+        // 背景円弧
         var basePen = new Pen(
             new SolidColorBrush(
                 Color.FromRgb(62, 69, 77)),
@@ -396,6 +398,7 @@ public sealed class Knob : FrameworkElement
             EndLineCap = PenLineCap.Round
         };
 
+        // 進捗円弧
         var accentPen = new Pen(Accent, 12)
         {
             StartLineCap = PenLineCap.Round,
@@ -407,6 +410,7 @@ public sealed class Knob : FrameworkElement
             basePen,
             Arc(center, radius, 270));
 
+        // 現在値の割合を算出
         double ratio = Math.Clamp(
             (Value - Minimum) /
             Math.Max(1e-6, Maximum - Minimum),
@@ -420,6 +424,38 @@ public sealed class Knob : FrameworkElement
                 accentPen,
                 Arc(center, radius, 270 * ratio));
         }
+
+        // =====================================
+        // 白い○印の描画処理（今回追加）
+        // =====================================
+
+        // 現在値に対応する角度を算出
+        double markerAngle =
+            (135 + 270 * ratio) * Math.PI / 180;
+
+        // 円弧上の現在位置を算出
+        var markerPosition = new Point(
+            center.X + radius * Math.Cos(markerAngle),
+            center.Y + radius * Math.Sin(markerAngle));
+
+        // ○印の内側の色
+        var markerFill = new SolidColorBrush(
+            Color.FromRgb(17, 24, 33));
+
+        // 白い枠線の太さ：5
+        var markerPen = new Pen(Brushes.White, 5);
+
+        // ○印の半径：9
+        dc.DrawEllipse(
+            markerFill,
+            markerPen,
+            markerPosition,
+            9,
+            9);
+
+        // =====================================
+        // 中央の数値表示
+        // =====================================
 
         string label =
             DisplayText ??
