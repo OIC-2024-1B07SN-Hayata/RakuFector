@@ -30,7 +30,7 @@ public partial class MainWindow : Window
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
         {
-           if (File.Exists(Path.Combine(dir.FullName,"楽フェクター.sln")))
+            if (File.Exists(Path.Combine(dir.FullName, "楽フェクター.sln")))
                 return Path.Combine(dir.FullName, "Loops");
         }
 
@@ -141,6 +141,22 @@ public partial class MainWindow : Window
             MessageBox.Show(this, ex.Message + "\n⚙から入力・出力機器を確認してください。", "音声を接続できません");
         }
     }
+    private bool BlockForLoopTake(string action)
+    {
+        var active = _loops.Select((slot, i) => (slot, i))
+            .Where(x => x.slot.HasTakeInProgress)
+            .Select(x => $"LOOP{x.i + 1}")
+            .ToArray();
+
+        if (active.Length == 0) return false;
+
+        MessageBox.Show(this,
+            $"{string.Join("、", active)} の録音を停止・保存してから{action}ください。\n" +
+            "カウントイン中は、割り当てたスイッチを押して中止できます。",
+            "ルーパー録音中・保存待ち", MessageBoxButton.OK, MessageBoxImage.Warning);
+        return true;
+    }
+
     private void AudioSettings_Click(object sender, RoutedEventArgs e)
     {
         try
@@ -150,6 +166,7 @@ public partial class MainWindow : Window
                 MessageBox.Show(this, "コード検出の録音を停止してから音声入力を切り替えてください。", "録音中");
                 return;
             }
+            if (BlockForLoopTake("共通音声設定を開いて")) return;
             _audio.Stop(); _connected = false; _chord.NotifyAudioChanged(); AudioStatusText.Text = "共通音声入力: 設定中";
             var dialog = new AudioSettingsWindow(_preferences) { Owner = this };
             if (dialog.ShowDialog() == true)
@@ -166,6 +183,13 @@ public partial class MainWindow : Window
     }
     private async void OnClosing(object? sender, CancelEventArgs e)
     {
+        // 終了許可後、Dispatcher から再度 Close されたときも検査する。
+        if (BlockForLoopTake("アプリを終了して"))
+        {
+            e.Cancel = true;
+            _closeApproved = false;
+            return;
+        }
         if (!_closeApproved)
         {
             e.Cancel = true;
@@ -246,21 +270,56 @@ public partial class MainWindow : Window
                 slot.Status.Length > 0);
         }
         // Dynamic sound effect assignments
-        var assignedEffect = _tone.Effects.FirstOrDefault(x =>
-            x.SlotName != "INPUT" &&
-            x.SlotName != "OUTPUT" &&
-            (x.SlotName == "DELAY" 
-               ? $"{x.ShortName} Delay"
-               : x.ShortName) == action);
-
-        if (assignedEffect != null)
+        string? effectSlot = action switch
         {
-            assignedEffect.IsEnabled = !assignedEffect.IsEnabled;
-            return new FootswitchActionResult(
-                $"{action} {(assignedEffect.IsEnabled ? "ON" : "OFF")}",
-                assignedEffect.IsEnabled);
-        }
+            "SD-1" or "BD-2" or "TS9" => "DRIVE A",
+            "RAT" or "DS-1" => "DRIVE B",
+            "AMP" => "AMP",
+            _ when action.EndsWith(" Delay") => "DELAY",
+            _ => null
+        };
 
+        if (effectSlot != null)
+        {
+            var effect = _tone.Effects.FirstOrDefault(
+                x => x.SlotName == effectSlot);
+
+            if (effect == null)
+                return new FootswitchActionResult(
+                    $"{action}: Not available");
+
+            string effectName = effectSlot == "DELAY"
+                ? action.Replace(" Delay", "")
+                : action;
+
+            if (effect.AvailablePresets.Count > 0)
+            {
+                var preset = effect.AvailablePresets.FirstOrDefault(
+                    x => x.ShortName == effectName);
+
+                if (preset == null)
+                    return new FootswitchActionResult(
+                        $"{action}: Preset not found");
+
+                if (effect.SelectedPreset != preset)
+                {
+                    effect.SelectedPreset = preset;
+                    effect.IsEnabled = true;
+                }
+                else
+                {
+                    effect.IsEnabled = !effect.IsEnabled;
+                }
+            }
+            else
+            {
+                effect.IsEnabled = !effect.IsEnabled;
+            }
+
+            return new FootswitchActionResult(
+                $"{action} {(effect.IsEnabled ? "ON" : "OFF")}",
+                effect.IsEnabled);
+        }
         if (action == "SD-1 ON/OFF")
         {
             var driveA = _tone.Effects.FirstOrDefault(
