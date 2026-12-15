@@ -246,56 +246,21 @@ public partial class MainWindow : Window
                 slot.Status.Length > 0);
         }
         // Dynamic sound effect assignments
-        string? effectSlot = action switch
+        var assignedEffect = _tone.Effects.FirstOrDefault(x =>
+            x.SlotName != "INPUT" &&
+            x.SlotName != "OUTPUT" &&
+            (x.SlotName == "DELAY" 
+               ? $"{x.ShortName} Delay"
+               : x.ShortName) == action);
+
+        if (assignedEffect != null)
         {
-            "SD-1" or "BD-2" or "TS9" => "DRIVE A",
-            "RAT" or "DS-1" => "DRIVE B",
-            "AMP" => "AMP",
-            _ when action.EndsWith(" Delay") => "DELAY",
-            _ => null
-        };
-
-        if (effectSlot != null)
-        {
-            var effect = _tone.Effects.FirstOrDefault(
-                x => x.SlotName == effectSlot);
-
-            if (effect == null)
-                return new FootswitchActionResult(
-                    $"{action}: Not available");
-
-            string effectName = effectSlot == "DELAY"
-                ? action.Replace(" Delay", "")
-                : action;
-
-            if (effect.AvailablePresets.Count > 0)
-            {
-                var preset = effect.AvailablePresets.FirstOrDefault(
-                    x => x.ShortName == effectName);
-
-                if (preset == null)
-                    return new FootswitchActionResult(
-                        $"{action}: Preset not found");
-
-                if (effect.SelectedPreset != preset)
-                {
-                    effect.SelectedPreset = preset;
-                    effect.IsEnabled = true;
-                }
-                else
-                {
-                    effect.IsEnabled = !effect.IsEnabled;
-                }
-            }
-            else
-            {
-                effect.IsEnabled = !effect.IsEnabled;
-            }
-
+            assignedEffect.IsEnabled = !assignedEffect.IsEnabled;
             return new FootswitchActionResult(
-                $"{action} {(effect.IsEnabled ? "ON" : "OFF")}",
-                effect.IsEnabled);
+                $"{action} {(assignedEffect.IsEnabled ? "ON" : "OFF")}",
+                assignedEffect.IsEnabled);
         }
+
         if (action == "SD-1 ON/OFF")
         {
             var driveA = _tone.Effects.FirstOrDefault(
