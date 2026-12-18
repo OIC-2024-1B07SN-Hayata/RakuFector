@@ -320,7 +320,143 @@
                         </StackPanel>
 
                     </Border>
+                    <!-- ================= DRUM CONTROLS ================= -->
 
+                    <Border Background="#0D1722"
+        BorderBrush="#203447"
+        BorderThickness="1"
+        CornerRadius="10"
+        Padding="15"
+        Margin="3,5,13,10">
+
+                        <StackPanel>
+
+                            <!-- TITLE -->
+                            <TextBlock Text="DRUM CONTROLS"
+                   Foreground="#4C9077"
+                   FontSize="12"
+                   FontWeight="SemiBold"
+                   Margin="0,0,0,12"/>
+
+                            <!-- CONTROL BAR -->
+                            <WrapPanel VerticalAlignment="Center">
+
+                                <!-- TAP -->
+                                <Button x:Name="FsDrumTap"
+                    Content="Tap"
+                    Style="{StaticResource FootButton}"
+                    Width="55"
+                    Height="40"
+                    Margin="0,0,6,8"/>
+
+                                <!-- BPM DISPLAY -->
+                                <Border Background="#18252B"
+                    Width="70"
+                    Height="40"
+                    CornerRadius="4"
+                    Margin="0,0,6,8">
+
+                                    <StackPanel VerticalAlignment="Center">
+
+                                        <TextBlock x:Name="FsDrumBpmText"
+                               Text="40"
+                               FontSize="18"
+                               FontWeight="Bold"
+                               Foreground="#27D69B"
+                               HorizontalAlignment="Center"/>
+
+                                        <TextBlock Text="BPM"
+                               FontSize="9"
+                               Foreground="#7EA898"
+                               HorizontalAlignment="Center"/>
+
+                                    </StackPanel>
+
+                                </Border>
+
+                                <!-- BPM DOWN -->
+                                <Button x:Name="FsDrumBpmDown"
+                    Content="−"
+                    Style="{StaticResource FootButton}"
+                    Width="40"
+                    Height="40"
+                    Margin="0,0,6,8"/>
+
+                                <!-- BPM UP -->
+                                <Button x:Name="FsDrumBpmUp"
+                    Content="+"
+                    Style="{StaticResource FootButton}"
+                    Width="40"
+                    Height="40"
+                    Margin="0,0,14,8"/>
+
+                                <!-- TIME SIGNATURE -->
+
+                                <Button x:Name="FsDrumThreeFour"
+                    Content="3/4"
+                    Style="{StaticResource FootButton}"
+                    Width="48"
+                    Height="40"
+                    Margin="0,0,5,8"/>
+
+                                <Button x:Name="FsDrumFourFour"
+                    Content="4/4"
+                    Style="{StaticResource FootButton}"
+                    Background="#27D69B"
+                    Foreground="#101820"
+                    Width="48"
+                    Height="40"
+                    Margin="0,0,5,8"/>
+
+                                <Button x:Name="FsDrumFiveFour"
+                    Content="5/4"
+                    Style="{StaticResource FootButton}"
+                    Width="48"
+                    Height="40"
+                    Margin="0,0,5,8"/>
+
+                                <Button x:Name="FsDrumSixFour"
+                    Content="6/4"
+                    Style="{StaticResource FootButton}"
+                    Width="48"
+                    Height="40"
+                    Margin="0,0,14,8"/>
+
+                                <!-- METRONOME -->
+                                <Button x:Name="FsDrumMetronome"
+                    Content="メトロノーム"
+                    Style="{StaticResource FootButton}"
+                    Width="120"
+                    Height="40"
+                    Margin="0,0,10,8"/>
+
+                                <!-- PLAY / STOP -->
+                                <Button x:Name="FsDrumPlay"
+                    Content="▶"
+                    Style="{StaticResource FootButton}"
+                    Background="#27D69B"
+                    Foreground="#101820"
+                    Width="55"
+                    Height="40"
+                    Margin="0,0,6,8"/>
+
+                                <!-- Cl -->
+                                <Button x:Name="FsDrumCl"
+                    Content="Cl"
+                    Style="{StaticResource FootButton}"
+                    Background="#27D69B"
+                    Foreground="#101820"
+                    Width="45"
+                    Height="40"
+                    Margin="0,0,0,8"/>
+
+                            </WrapPanel>
+
+                        </StackPanel>
+
+                    </Border>
+
+                    <!-- ================= END DRUM CONTROLS ================= -->
                 </StackPanel>
 
             </Border>
