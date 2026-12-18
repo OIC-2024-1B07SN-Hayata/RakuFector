@@ -81,6 +81,7 @@ public partial class MainWindow : Window
         Width = Math.Min(Width, workArea.Width);
         Height = Math.Min(Height, workArea.Height);
         _foot.ExecuteAction = ExecuteFootswitchAction;
+        _foot.ConnectDrumEditor(_drum);
         _foot.LoadEffectAssignments(_tone.Effects);
         PreviewKeyDown += HandleFootswitchKeys;
         _drum.NavigationRequested += ShowPage;

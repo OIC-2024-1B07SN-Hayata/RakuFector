@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;  
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.IO;
@@ -8,9 +9,10 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;        
 using FXForge.Models;
 using Microsoft.Win32;
-
+using DrumEditor.Views;
 namespace FXForge.Views;
 
 public partial class FootswitchPage : UserControl, INotifyPropertyChanged
@@ -153,10 +155,192 @@ public partial class FootswitchPage : UserControl, INotifyPropertyChanged
     public bool CanAdd => Switches.Count < PhysicalCount;
 
     public bool CanRemove => Switches.Count > 1;
+   
+    // CONNECTION TO ORIGINAL DRUM EDITOR
+    
 
+    private DrumEditorView? _drumEditor;
+
+    public void ConnectDrumEditor(DrumEditorView drum)
+    {
+        if (_drumEditor != null)
+        {
+            _drumEditor.FootswitchStateChanged -= SyncDrumBpm;
+        }
+
+        _drumEditor = drum;
+
+        _drumEditor.FootswitchStateChanged += SyncDrumBpm;
+
+        SyncDrumBpm();
+    }
+  
+    // SYNCHRONIZE BPM WITH DRUM EDITOR
+    
+
+    private void SyncDrumBpm()
+    {
+        if (_drumEditor == null)
+            return;
+
+        
+        FsDrumBpmText.Text = _drumEditor.Bpm.ToString();
+
+        
+        FsDrumBpmUp.IsEnabled =
+            _drumEditor.FootswitchCanEdit &&
+            _drumEditor.Bpm < 300;
+
+        FsDrumBpmDown.IsEnabled =
+            _drumEditor.FootswitchCanEdit &&
+            _drumEditor.Bpm > 1;
+
+        Button[] meterButtons =
+{
+    FsDrumThreeFour,
+    FsDrumFourFour,
+    FsDrumFiveFour,
+    FsDrumSixFour
+};
+
+        int[] meters = { 3, 4, 5, 6 };
+
+        for (int i = 0; i < meterButtons.Length; i++)
+        {
+            bool selected = meters[i] == _drumEditor.BeatsPerBar;
+
+            meterButtons[i].Background =
+                new System.Windows.Media.SolidColorBrush(
+                    selected
+                        ? System.Windows.Media.Color.FromRgb(39, 214, 155)
+                        : System.Windows.Media.Color.FromRgb(23, 58, 48));
+
+            meterButtons[i].Foreground =
+                new System.Windows.Media.SolidColorBrush(
+                    selected
+                        ? System.Windows.Media.Color.FromRgb(16, 24, 32)
+                        : System.Windows.Media.Color.FromRgb(215, 250, 232));
+
+            meterButtons[i].IsEnabled =
+                _drumEditor.FootswitchCanEdit;
+        }
+            bool metroOn = _drumEditor.MetronomeEnabled;
+
+            FsDrumMetronome.Background =
+                new System.Windows.Media.SolidColorBrush(
+                    metroOn
+                        ? System.Windows.Media.Color.FromRgb(39, 214, 155)
+                        : System.Windows.Media.Color.FromRgb(23, 58, 48));
+
+            FsDrumMetronome.Foreground =
+                new System.Windows.Media.SolidColorBrush(
+                    metroOn
+                        ? System.Windows.Media.Color.FromRgb(16, 24, 32)
+                        : System.Windows.Media.Color.FromRgb(215, 250, 232));
+
+            FsDrumMetronome.ToolTip =
+                metroOn ? "Metronome ON" : "Metronome OFF";
+
+            bool drumPlaying = _drumEditor.FootswitchIsPlaying;
+
+           
+            FsDrumPlay.Content = drumPlaying ? "■" : "▶";
+
+           
+            FsDrumPlay.Background =
+                new System.Windows.Media.SolidColorBrush(
+                    drumPlaying
+                        ? System.Windows.Media.Color.FromRgb(39, 214, 155)
+                        : System.Windows.Media.Color.FromRgb(23, 58, 48));
+
+            
+            FsDrumPlay.Foreground =
+                new System.Windows.Media.SolidColorBrush(
+                    drumPlaying
+                        ? System.Windows.Media.Color.FromRgb(16, 24, 32)
+                        : System.Windows.Media.Color.FromRgb(215, 250, 232));
+
+            FsDrumPlay.IsEnabled =
+                _drumEditor.FootswitchCanTogglePlayback;
+
+
+
+
+        FsDrumPlay.ToolTip = drumPlaying ? "Stop" : "Play";
+
+
+
+        // COUNT-IN SYNCHRONIZATION
+
+        bool countIn = _drumEditor.FootswitchCountInEnabled;
+
+        FsDrumCl.Content = "CI";
+
+       
+        FsDrumCl.ToolTip =
+            countIn ? "Count-In ON" : "Count-In OFF";
+
+      
+        FsDrumCl.IsEnabled =
+            _drumEditor.FootswitchCanEdit;
+
+     
+        FsDrumCl.Background =
+            new System.Windows.Media.SolidColorBrush(
+                countIn
+                    ? System.Windows.Media.Color.FromRgb(39, 214, 155)
+                    : System.Windows.Media.Color.FromRgb(23, 58, 48));
+
+        FsDrumCl.Foreground =
+            new System.Windows.Media.SolidColorBrush(
+                countIn
+                    ? System.Windows.Media.Color.FromRgb(16, 24, 32)
+                    : System.Windows.Media.Color.FromRgb(215, 250, 232));
+    }
     public FootswitchPage()
     {
         InitializeComponent();
+
+        FsDrumBpmUp.Click += (_, _) =>
+    _drumEditor?.ChangeBpmFromFootswitch(1);
+
+        FsDrumBpmDown.Click += (_, _) =>
+            _drumEditor?.ChangeBpmFromFootswitch(-1);
+
+        // TAP BPM - Original Drum Editor
+        FsDrumTap.Click += (_, _) =>
+            _drumEditor?.TapBpmFromFootswitch();
+
+       
+        // TIME SIGNATURE - ORIGINAL DRUM EDITOR
+       
+
+        FsDrumThreeFour.Click += (_, _) =>
+            _drumEditor?.SetMeterFromFootswitch(3);
+
+        FsDrumFourFour.Click += (_, _) =>
+            _drumEditor?.SetMeterFromFootswitch(4);
+
+        FsDrumFiveFour.Click += (_, _) =>
+            _drumEditor?.SetMeterFromFootswitch(5);
+
+        FsDrumSixFour.Click += (_, _) =>
+            _drumEditor?.SetMeterFromFootswitch(6);
+
+        FsDrumMetronome.Click += (_, _) =>
+            _drumEditor?.ToggleMetronomeFromFootswitch();
+
+        FsDrumPlay.Click += async (_, _) =>
+        {
+            if (_drumEditor != null)
+            {
+                await _drumEditor.TogglePlaybackFromFootswitchAsync();
+            }
+        };
+
+        // COUNT-IN - ORIGINAL DRUM EDITOR
+        FsDrumCl.Click += (_, _) =>
+            _drumEditor?.ToggleCountInFromFootswitch();
 
         Switches.Add(new FootSwitchSetting { Number = 1 });
         Switches.Add(new FootSwitchSetting { Number = 2 });
