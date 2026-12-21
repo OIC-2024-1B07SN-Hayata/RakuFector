@@ -31,7 +31,12 @@ public static partial class GuitarSetEval
     {
         var service = AppBeatService(sensitivity);
         var strokes = DetectionProfiles.StrokeQuality(sensitivity);
-        var baseO = SuiteBase(sensitivity) with { UseKeyPrior = true, KeyPriorLambda = ChangeSpeeds.KeyPriorLambda };
+        // SuiteBase always has the recommended floor 0.1, which is 標準's; 厳しめ and 緩め have floors of their own in the app.
+        var baseO = SuiteBase(sensitivity) with
+        {
+            Floor = DetectionProfiles.BeatsLegacy(sensitivity).Floor,
+            UseKeyPrior = true, KeyPriorLambda = ChangeSpeeds.KeyPriorLambda,
+        };
         var prepare = new BeatChordPipeline(baseO, null, strokes);
         var bad = new List<string>();
         int n = 0;
@@ -102,7 +107,7 @@ public static partial class GuitarSetEval
         Out();
 
         // ---------- code.wav as the app shows it ----------
-        Out("## code.wav のアプリ表示（判定方式 拍ごと、感度 標準）");
+        Out($"## code.wav のアプリ表示（感度 {sensitivity switch { DetectionSensitivity.Strict => "厳しめ", DetectionSensitivity.Loose => "緩め", _ => "標準" }}）");
         Out($"Moises（参考表示のみ）: {string.Join(" ", Moises)}");
         Out($"正解（{(draft ? "下書き" : "確定")}）: {string.Join(" ", code.Reference.Where(r => !r.Unknown && r.MajMin != "N").Select(r => r.Name))}");
         Out();

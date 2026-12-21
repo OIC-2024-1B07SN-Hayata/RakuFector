@@ -16,6 +16,9 @@ public sealed record BeatFeature(double Start, double End, double[] Chroma, doub
 
     /// <summary>Share of the beat's energy in the low range; NaN when unknown.</summary>
     public double LowShare => TotalEnergy > 0 ? LowEnergy / TotalEnergy : double.NaN;
+
+    /// <summary>Mean weight of the beat's frames (<see cref="BeatAggregator.AggregateWeighted"/>); 1 when they were not weighted.</summary>
+    public double FrameWeight { get; init; } = 1;
 }
 
 /// <summary>
@@ -37,8 +40,15 @@ public static class BeatAggregator
 
     /// <summary>Same as the other overload with the brush strokes already found (<see cref="BrushStrokes"/>).</summary>
     public static List<BeatFeature> Aggregate(ChromaFrames frames, IReadOnlyList<(double Start, double End)> units,
-        OnsetEnvelope? onsets, float[] audio, List<(double Start, double End)> brushes, BeatChordOptions o)
+        OnsetEnvelope? onsets, float[] audio, List<(double Start, double End)> brushes, BeatChordOptions o) =>
+        AggregateWeighted(frames, units, onsets, audio, brushes, null, o);
+
+    /// <summary>Same with every frame counting <paramref name="frameWeights"/> times in the medians; null = all the same.</summary>
+    public static List<BeatFeature> AggregateWeighted(ChromaFrames frames, IReadOnlyList<(double Start, double End)> units,
+        OnsetEnvelope? onsets, float[] audio, List<(double Start, double End)> brushes, double[]? frameWeights, BeatChordOptions o)
     {
+        if (frameWeights is not null && frameWeights.Length != frames.Count)
+            throw new ArgumentException("One weight per frame is needed.", nameof(frameWeights));
         var strong = onsets?.Peaks(o.StrongOnsetQuantile) ?? [];
         // Frames after strong onsets are skipped with AttackMode.Skip, and for the Cqt chroma (no onset probabilities to multiply by).
         double skip = o.Attack == AttackMode.Skip || o.Chroma == ChromaSource.Cqt ? o.OnsetSkipSeconds : 0;
@@ -70,13 +80,14 @@ public static class BeatAggregator
                     chromaValues[pc].Add(frames.Chroma[f * 12 + pc]);
                     bassValues[pc].Add(frames.Bass[f * 12 + pc]);
                 }
-            var chroma = Normalise(chromaValues.Select(Median).ToArray(), out double rawSum);
-            var bass = Normalise(bassValues.Select(Median).ToArray(), out _);
+            double Middle(List<double> v) => frameWeights is null ? Median(v) : WeightedMedian([.. v.Select((x, i) => (x, frameWeights[kept[i]]))]);
+            var chroma = Normalise(chromaValues.Select(Middle).ToArray(), out double rawSum);
+            var bass = Normalise(bassValues.Select(Middle).ToArray(), out _);
             double lowEnergy = double.NaN, totalEnergy = double.NaN;
             if (frames.LowEnergy is { } le && frames.TotalEnergy is { } te)
             {
-                lowEnergy = Median([.. kept.Select(f => le[f])]);
-                totalEnergy = Median([.. kept.Select(f => te[f])]);
+                lowEnergy = Middle([.. kept.Select(f => le[f])]);
+                totalEnergy = Middle([.. kept.Select(f => te[f])]);
             }
 
             // A unit taken up by brush strokes is marked as such (the context decides it); otherwise it is silent when quiet,
@@ -84,7 +95,11 @@ public static class BeatAggregator
             double brushed = brushes.Sum(b => Math.Max(0, Math.Min(b.End, end) - Math.Max(b.Start, start)));
             bool brushing = end > start && brushed / (end - start) > o.BrushingMajority;
             bool silent = !brushing && ((audio.Length > 0 && DbOutside(audio, start, end, brushes) < o.SilenceDb) || rawSum < o.SilentEnergy);
-            result.Add(new BeatFeature(start, end, chroma, bass, silent, brushing) { LowEnergy = lowEnergy, TotalEnergy = totalEnergy });
+            result.Add(new BeatFeature(start, end, chroma, bass, silent, brushing)
+            {
+                LowEnergy = lowEnergy, TotalEnergy = totalEnergy,
+                FrameWeight = frameWeights is null || kept.Count == 0 ? 1 : kept.Average(f => frameWeights[f]),
+            });
         }
         return result;
     }
@@ -127,6 +142,24 @@ public static class BeatAggregator
         values.Sort();
         int m = values.Count / 2;
         return values.Count % 2 == 1 ? values[m] : (values[m - 1] + values[m]) / 2;
+    }
+
+    /// <summary>The median of values with weights; equal weights (also all 0) give <see cref="Median"/>.</summary>
+    public static double WeightedMedian(List<(double Value, double Weight)> x)
+    {
+        if (x.Count == 0) return 0;
+        double total = x.Sum(p => p.Weight);
+        if (total <= 0) return Median([.. x.Select(p => p.Value)]);
+        x.Sort((p, q) => p.Value.CompareTo(q.Value));
+        double sum = 0, half = total / 2;
+        for (int i = 0; i < x.Count; i++)
+        {
+            sum += x[i].Weight;
+            if (Math.Abs(sum - half) <= 1e-9 * total && i + 1 < x.Count)
+                return (x[i].Value + x.Skip(i + 1).First(p => p.Weight > 0).Value) / 2;
+            if (sum > half) return x[i].Value;
+        }
+        return x[^1].Value;
     }
 
     private static double[] Normalise(double[] v, out double sum)

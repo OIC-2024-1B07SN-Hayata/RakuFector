@@ -91,6 +91,19 @@ public enum AttackMode
     Skip,
 }
 
+/// <summary>What the trained brush-stroke detector (<see cref="Signal.BrushClassifier"/>) does.</summary>
+public enum BrushDetectorMode
+{
+    /// <summary>Not used: brush strokes are found by <see cref="Signal.StrokeQuality"/> alone (the original behaviour).</summary>
+    Off,
+
+    /// <summary>The spans above its threshold replace those of <see cref="Signal.StrokeQuality"/>.</summary>
+    Hard,
+
+    /// <summary>No spans: every frame counts 1 − its probability in the medians of its beat.</summary>
+    Soft,
+}
+
 /// <summary>
 /// Every setting of the beat-wise chord pipeline (<see cref="BeatChordPipeline"/>): chroma, beats, aggregation,
 /// chord probabilities and the HMM. Values are starting points measured with tests/ChordDetection.Evaluation.
@@ -174,6 +187,9 @@ public sealed record BeatChordOptions
 
     /// <summary>A unit counts as a brush stroke when more than this fraction of it follows onsets judged as brush strokes.</summary>
     public double BrushingMajority { get; init; } = 0.75;
+
+    /// <summary>The trained brush-stroke detector; without its weights file every value behaves as Off.</summary>
+    public BrushDetectorMode BrushDetector { get; init; } = BrushDetectorMode.Off;
 
     // ----- D. chord probabilities -----
 

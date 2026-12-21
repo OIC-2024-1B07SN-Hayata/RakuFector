@@ -31,6 +31,14 @@ if (args.Contains("--structured")) return GuitarSetEval.RunStructured(args, sens
 if (args.Contains("--fast-change-draft")) return GuitarSetEval.RunFastChangeDraft(args, sensitivityArg);
 if (args.Contains("--fast-change")) return GuitarSetEval.RunFastChange(args, sensitivityArg);
 if (args.Contains("--speed-presets")) return GuitarSetEval.RunSpeedPresets(args, sensitivityArg);
+if (args.Contains("--beat-position-study")) return GuitarSetEval.RunBeatPositionStudy(args, sensitivityArg);
+if (args.Contains("--kappa-study")) return GuitarSetEval.RunKappaStudy(args, sensitivityArg);
+if (args.Contains("--candidate-study")) return GuitarSetEval.RunCandidateStudy(args, sensitivityArg);
+if (args.Contains("--brush-study")) return GuitarSetEval.RunBrushStudy(args, sensitivityArg);
+if (args.Contains("--brush-train")) return GuitarSetEval.RunBrushTrain(args);
+if (args.Contains("--brush-clf-eval")) return GuitarSetEval.RunBrushClfEval(args, sensitivityArg);
+if (args.Contains("--brush-time-split")) return GuitarSetEval.RunBrushTimeSplit(args, sensitivityArg);
+if (args.Contains("--brush-env-check")) return GuitarSetEval.RunBrushEnvCheck(args);
 if (args.Contains("--app-display")) return GuitarSetEval.RunAppDisplay(args);
 if (args.Contains("--app-consistency")) return GuitarSetEval.RunAppConsistency(sensitivityArg);
 if (args.Contains("--app-defaults")) return GuitarSetEval.RunAppDefaults(args, sensitivityArg);

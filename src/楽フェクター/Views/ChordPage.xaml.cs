@@ -48,15 +48,11 @@ public partial class ChordPage : UserControl, IDisposable
 
             var catalog = ChordCatalog.Default;
             var classifier = new RuleBasedChordClassifier(catalog);
-            // 検出の感度: one service per sensitivity, all sharing the pitch model.
-            var services = Enum.GetValues<DetectionSensitivity>()
-                .ToDictionary(s => s, s => DetectionProfiles.CreateService(_model, s, catalog));
-            // 判定方式「拍ごと」: the beat-wise pipeline, also one service per sensitivity.
-            var beatServices = Enum.GetValues<DetectionSensitivity>()
-                .ToDictionary(s => s, s => DetectionProfiles.CreateService(_model, s, catalog, DetectionPipeline.Beats));
+            // 拍ごと at 標準: the only pipeline and sensitivity the app uses (検出の感度 is fixed, ChordPageSettings.SensitivityFor).
+            var service = DetectionProfiles.CreateService(_model, ChordPageSettings.SensitivityFor(null), catalog, DetectionPipeline.Beats);
 
             _viewModel = new ChordDetectionViewModel(
-                services,
+                service,
                 new ChromaChordDetector(classifier),
                 new AudioPreprocessor(),
                 new ChordRecorder(),
@@ -67,8 +63,7 @@ public partial class ChordPage : UserControl, IDisposable
                 audio,
                 audioConnected,
                 sampleRate,
-                tempo,
-                beatServices);
+                tempo);
 
             DataContext = _viewModel;
             _viewModel.PropertyChanged += OnViewModelPropertyChanged;
@@ -379,20 +374,20 @@ public partial class ChordPage : UserControl, IDisposable
 
     private static bool IsInside<T>(object source) where T : DependencyObject
     {
-        for (var node = source as DependencyObject; node is not null; node = Parent(node))
+        for (var node = source as DependencyObject; node is not null; node = ParentOf(node))
             if (node is T) return true;
         return false;
     }
 
     private static bool IsUnder(object source, DependencyObject ancestor)
     {
-        for (var node = source as DependencyObject; node is not null; node = Parent(node))
+        for (var node = source as DependencyObject; node is not null; node = ParentOf(node))
             if (ReferenceEquals(node, ancestor)) return true;
         return false;
     }
 
     // Text elements (Run …) are not visuals: go up the logical tree for them.
-    private static DependencyObject? Parent(DependencyObject node) =>
+    private static DependencyObject? ParentOf(DependencyObject node) =>
         node is System.Windows.Media.Visual or System.Windows.Media.Media3D.Visual3D
             ? System.Windows.Media.VisualTreeHelper.GetParent(node)
             : LogicalTreeHelper.GetParent(node);

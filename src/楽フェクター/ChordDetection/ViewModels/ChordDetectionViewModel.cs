@@ -75,9 +75,6 @@ public sealed record TuningOption(int Hz, string Label);
 /// <summary>Choice of 検出の感度 in 設定.</summary>
 public sealed record SensitivityOption(DetectionSensitivity Sensitivity, string Label, string Description);
 
-/// <summary>判定方式 offered in the settings.</summary>
-public sealed record PipelineOption(DetectionPipeline Pipeline, string Label, string Description);
-
 /// <summary>切り替えの速さ (拍ごと only): a preset of <see cref="ChangeSpeed"/>.</summary>
 public sealed record ChangeSpeedOption(ChangeSpeed Speed, string Label, string Description);
 
@@ -100,8 +97,7 @@ public sealed record ChordNameStyleOption(ChordNameStyle Style, string Label, st
 public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposable
 {
     /// <summary>One detection service per 検出の感度 (they share the pitch model).</summary>
-    private readonly IReadOnlyDictionary<DetectionSensitivity, ChordDetectionService> _services;
-    private readonly IReadOnlyDictionary<DetectionSensitivity, ChordDetectionService>? _beatServices; // 判定方式「拍ごと」
+    private readonly ChordDetectionService _service; // 拍ごと at 標準: the only route besides the chroma method
     private readonly ChromaChordDetector _chroma;
     private readonly AudioPreprocessor _preprocessor;
     private readonly ChordRecorder _recorder;
@@ -143,13 +139,18 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
     private ChordAnalysis? _analysis;
     private CancellationTokenSource? _analysisCts;
 
+    // Per-song settings (曲ごとの設定).
+    private readonly SongSettingsStore _songSettings = new();
+    private bool _applyingSongSettings;
+    private ChordPageSettings? _commonSettings; // chord-page.json as last read or written: its judgement settings while a song is open
+
     // ASIO recording: the shared input's buffer is copied here (with the input gain) before it is written.
     private volatile bool _recordingWithAsio;
     private float[] _asioBuffer = [];
     private volatile float _asioGain = 1f;
 
     public ChordDetectionViewModel(
-        IReadOnlyDictionary<DetectionSensitivity, ChordDetectionService> services,
+        ChordDetectionService service,
         ChromaChordDetector chroma,
         AudioPreprocessor preprocessor,
         ChordRecorder recorder,
@@ -160,11 +161,9 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
         CommonAudioInput asio,
         Func<bool> sharedAudioConnected,
         Func<int> sharedSampleRate,
-        ITempoSource? tempo = null,
-        IReadOnlyDictionary<DetectionSensitivity, ChordDetectionService>? beatServices = null)
+        ITempoSource? tempo = null)
     {
-        _services = services;
-        _beatServices = beatServices;
+        _service = service;
         _chroma = chroma;
         _preprocessor = preprocessor;
         _recorder = recorder;
@@ -214,16 +213,18 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
         SelectedStem = Stems[0];
         SelectedTuning = Tunings.First(t => t.Hz == StandardTuningHz);
         SelectedSensitivity = Sensitivities.First(s => s.Sensitivity == DetectionSensitivity.Normal);
-        SelectedPipeline = Pipelines[0];
         SelectedChangeSpeed = ChangeSpeedOptions.First(o => o.Speed == ChangeSpeed.Normal);
         SelectedChordNameStyle = ChordNameStyles[0];
-        ApplySettings(ChordPageSettings.Load());
+        _songSettings.Load();
+        _commonSettings = ChordPageSettings.Load();
+        ApplySettings(_commonSettings);
         RefreshDisplay();
 
         // Keep the settings for the next run: saved shortly after the last change (a dragged slider saves once).
-        _settingsSaveTimer.Tick += (_, _) => { _settingsSaveTimer.Stop(); CurrentSettings().Save(); };
+        _settingsSaveTimer.Tick += (_, _) => { _settingsSaveTimer.Stop(); SaveCommonSettings(); SaveCurrentSongSettings(); };
         PropertyChanged += (_, e) =>
         {
+            if (_applyingSongSettings) return; // a song's settings being put back are not a change to keep
             if (e.PropertyName is { } name && SavedSettings.Contains(name)) { _settingsSaveTimer.Stop(); _settingsSaveTimer.Start(); }
         };
     }
@@ -236,7 +237,7 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
     {
         nameof(SelectedTimelineZoom), nameof(ShowDegrees), nameof(SelectedMinorDegreeBase), nameof(SelectedLineDivision),
         nameof(SelectedFretLabel), nameof(IsFretboardOpen), nameof(SelectedFretboardTab), nameof(FretboardHeight),
-        nameof(SelectedTuning), nameof(SelectedSensitivity), nameof(SelectedPipeline), nameof(SelectedChordNameStyle),
+        nameof(SelectedTuning), nameof(SelectedChordNameStyle),
         nameof(SelectedChangeSpeed),
     };
 
@@ -253,10 +254,8 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
         if (saved.FretboardHeight > 0) FretboardHeight = saved.FretboardHeight;
         if (Enum.TryParse<FretboardTab>(saved.FretboardTab, out var tab)) SelectedFretboardTab = tab;
         SelectedTuning = Tunings.FirstOrDefault(t => t.Hz == saved.TuningHz) ?? SelectedTuning;
-        if (Enum.TryParse<DetectionSensitivity>(saved.Sensitivity, out var sensitivity))
-            SelectedSensitivity = Sensitivities.FirstOrDefault(s => s.Sensitivity == sensitivity) ?? SelectedSensitivity;
-        if (Enum.TryParse<DetectionPipeline>(saved.Pipeline, out var pipeline))
-            SelectedPipeline = Pipelines.FirstOrDefault(p => p.Pipeline == pipeline) ?? SelectedPipeline;
+        // 検出の感度 is fixed at 標準: a saved "Strict" / "Loose" is read as 標準 (ChordPageSettings.SensitivityFor).
+        SelectedSensitivity = SensitivityOptionFor(saved.Sensitivity);
         if (Enum.TryParse<ChangeSpeed>(saved.ChangeSpeed, out var speed))
             SelectedChangeSpeed = ChangeSpeedOptions.FirstOrDefault(o => o.Speed == speed) ?? SelectedChangeSpeed;
         if (Enum.TryParse<ChordNameStyle>(saved.ChordNameStyle, out var nameStyle))
@@ -265,6 +264,7 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
 
     private ChordPageSettings CurrentSettings() => new()
     {
+        Version = ChordPageSettings.CurrentVersion,
         TimelineSeconds = SelectedTimelineZoom?.Seconds ?? 30,
         ShowDegrees = ShowDegrees,
         MinorDegreeBase = (SelectedMinorDegreeBase?.Base ?? MinorDegreeBase.RelativeMajor).ToString(),
@@ -274,11 +274,62 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
         FretboardTab = SelectedFretboardTab.ToString(),
         FretboardHeight = FretboardHeight,
         TuningHz = SelectedTuning?.Hz ?? StandardTuningHz,
-        Sensitivity = (SelectedSensitivity?.Sensitivity ?? DetectionSensitivity.Normal).ToString(),
-        Pipeline = (SelectedPipeline?.Pipeline ?? DetectionPipeline.Notes).ToString(),
+        Sensitivity = ChordPageSettings.SensitivityFor(null).ToString(), // fixed at 標準; written so earlier builds read 標準 too
         ChordNameStyle = (SelectedChordNameStyle?.Style ?? ChordNameStyle.Standard).ToString(),
         ChangeSpeed = CurrentChangeSpeed.ToString(),
     };
+
+    /// <summary>Writes chord-page.json; while a song is open its 検出の感度 and 切り替えの速さ stay the common ones.</summary>
+    private void SaveCommonSettings()
+    {
+        var settings = CurrentSettings().ForCommonFile(_songSettings.HasOpenSong, _commonSettings);
+        settings.Save();
+        _commonSettings = settings;
+    }
+
+    /// <summary>Saves the current sensitivity and change speed for the open song (no-op when no song is open or during restore).</summary>
+    private void SaveCurrentSongSettings()
+    {
+        if (_applyingSongSettings) return;
+        _songSettings.SaveForOpenSong(ChordPageSettings.SensitivityFor(null).ToString(), CurrentChangeSpeed.ToString());
+    }
+
+    /// <summary>Writes a change still waiting for the timer now, so it goes to the song that was open when it was made.</summary>
+    private void FlushPendingSettings()
+    {
+        if (!_settingsSaveTimer.IsEnabled) return;
+        _settingsSaveTimer.Stop();
+        SaveCommonSettings();
+        SaveCurrentSongSettings();
+    }
+
+    /// <summary>
+    /// No song is open any more (a recording started, the page was cleared): a waiting change is kept for the song it was made for,
+    /// then the common settings are shown, so changes from here on are the common ones and do not reach the previous song.
+    /// </summary>
+    private void LeaveSong()
+    {
+        FlushPendingSettings();
+        _songSettings.Close();
+        ApplySongSettings(null);
+    }
+
+    /// <summary>Applies a song's settings, or the common ones when it has none (<see cref="SongSettingsStore.Resolve"/>), without saving.</summary>
+    private void ApplySongSettings(SongSettingsStore.Entry? entry)
+    {
+        var (sensitivityName, speedName) = SongSettingsStore.Resolve(entry, _commonSettings);
+        _applyingSongSettings = true;
+        try
+        {
+            SelectedSensitivity = SensitivityOptionFor(sensitivityName);
+            if (Enum.TryParse<ChangeSpeed>(speedName, out var speed))
+                SelectedChangeSpeed = ChangeSpeedOptions.FirstOrDefault(o => o.Speed == speed) ?? SelectedChangeSpeed;
+        }
+        finally
+        {
+            _applyingSongSettings = false;
+        }
+    }
 
     // ---------- bindable state ----------
 
@@ -637,34 +688,31 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
         : "Demucs の ONNX モデル（Models\\htdemucs_6s.onnx）がありません。tools/demucs_onnx.py export で作成してください";
 
     /// <summary>
-    /// 検出の感度: how readily sounds become notes (<see cref="DetectionProfiles"/>). 緩め is for distorted sources,
-    /// whose played notes the model hears weakly; 厳しめ for recordings where too many notes are found.
-    /// Applies to the next analysis.
+    /// 検出の感度: how readily sounds become notes (<see cref="DetectionProfiles"/>). Fixed at 標準 since 2026-12-18
+    /// (<see cref="ChordPageSettings.SensitivityFor"/>); the list stays only for the box still bound on the page.
     /// </summary>
     public IReadOnlyList<SensitivityOption> Sensitivities { get; } =
     [
         new(DetectionSensitivity.Strict, "厳しめ（音を拾いすぎるとき）",
-            "はっきり鳴った音だけを拾います。倍音・弦のこすれ・前のコードの残りが混ざるときに"),
-        new(DetectionSensitivity.Normal, "標準", "クリーンや軽い歪みの音向け"),
+            "拾う音を減らします。余計なコードが出るときに試してください"),
+        new(DetectionSensitivity.Normal, "標準",
+            "迷ったらこれ。多くの曲で一番正確です"),
         new(DetectionSensitivity.Loose, "緩め（歪ませた音・小さい音）",
-            "歪みで弱くなった弾いた音も拾います。音が足りずに N.C. が多いときに"),
+            "拾う音を増やします。N.C. が多いときに試してください"),
     ];
-
-    [ObservableProperty] private SensitivityOption _selectedSensitivity = null!;
 
     /// <summary>
-    /// 判定方式: ストロークごと (notes per strum, the original route) or 拍ごと (12-tone strengths per beat and the most natural chord
-    /// sequence over the take). Applies to the next analysis.
+    /// The choice shown by the 検出の感度 box while it is still on the page (its removal waits for the WPF check). It no longer
+    /// changes the analysis (always 標準, <see cref="ChordPageSettings.SensitivityFor"/>) and is not saved.
     /// </summary>
-    public IReadOnlyList<PipelineOption> Pipelines { get; } =
-    [
-        new(DetectionPipeline.Notes, "ストロークごと（従来）", "弾くたびに鳴った音を集めて判定します。コードの切り替わりに素早く付いていきます"),
-        new(DetectionPipeline.Beats, "拍ごと（新）",
-            "拍ごとに 12 音の強さをまとめ、曲全体で自然なコードの並びを選びます。雑音やブラッシングでちらつきにくい。"
-            + "「小節に合わせる」で録音した曲はその拍を、それ以外は音から推定した拍を使います"),
-    ];
+    [ObservableProperty] private SensitivityOption _selectedSensitivity = null!;
 
-    [ObservableProperty] private PipelineOption _selectedPipeline = null!;
+    /// <summary>The option of the sensitivity used for a saved value: always 標準.</summary>
+    private SensitivityOption SensitivityOptionFor(string? saved)
+    {
+        var used = ChordPageSettings.SensitivityFor(saved);
+        return Sensitivities.FirstOrDefault(s => s.Sensitivity == used) ?? SelectedSensitivity;
+    }
 
     /// <summary>
     /// 切り替えの速さ (拍ごと only): how readily chords change. The beat scores of the last take are kept, so a change here only
@@ -690,7 +738,8 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
 
     partial void OnSelectedChangeSpeedChanged(ChangeSpeedOption value)
     {
-        if (IsAnalyzing || _beatTake is not { } take) return;
+        // While recording, the take shown is the previous song's; it is not redecoded with settings that are no longer its own.
+        if (IsAnalyzing || IsRecording || _beatTake is not { } take) return;
         _analysis = WithChangeSpeed(take);
         _key = _keyEstimator.Estimate(_analysis);
         RefreshDisplay();
@@ -706,7 +755,7 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
 
     [ObservableProperty] private ChordNameStyleOption _selectedChordNameStyle = null!;
 
-    partial void OnSelectedChordNameStyleChanged(ChordNameStyleOption? value) => RefreshDisplay();
+    partial void OnSelectedChordNameStyleChanged(ChordNameStyleOption value) => RefreshDisplay();
 
     /// <summary>The analysis as shown: simplified for <see cref="SelectedChordNameStyle"/>.</summary>
     private IReadOnlyList<DisplayedChord> ShownTimeline(ChordAnalysis analysis) =>
@@ -869,6 +918,7 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
             }
             RefreshGridLines(); // lines of this take
             IsRecording = true;
+            LeaveSong(); // the new take is not the song opened before: its settings are not changed from here on
             // A new take starts a new song: the capo suggestions use only the chords played from here on.
             ResetChordHistory();
             StatusText = (withDrums, withBars) switch
@@ -953,7 +1003,9 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
     {
         UnloadPlayback();
         _analysis = null;
+        _beatTake = null; // a later change of 切り替えの速さ does not bring the cleared result back
         _barGrid = null;
+        LeaveSong();
         _history.Reset(); // the capo suggestions start over as well
         SourceName = "（未選択）";
         SummaryText = "";
@@ -1061,6 +1113,14 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
         try
         {
             StatusText = "読み込み中…";
+
+            // Per-song settings: compute the content hash and look up saved overrides before the analysis reads the sensitivity.
+            // A change still waiting is the previous song's; while the hash is computed no song is open.
+            FlushPendingSettings();
+            _songSettings.Close();
+            string hash = await Task.Run(() => SongSettingsStore.ComputeHash(path), ct);
+            ApplySongSettings(_songSettings.Open(path, hash)); // none saved → the common settings
+
             var audio = await Task.Run(() => AudioFileLoader.Load(path), ct); // stage 1 output (WAV / MP3 …)
             LoadPlayback(audio); // always the original sound, also when a separated stem is analysed
             double total = audio.DurationSeconds;
@@ -1072,10 +1132,9 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
 
             // Tuning correction (基準ピッチ): results come back stretched and are scaled to real time.
             int tuningHz = SelectedTuning?.Hz ?? StandardTuningHz;
-            _analysisSensitivity = SelectedSensitivity?.Sensitivity ?? DetectionSensitivity.Normal;
             _beatTake = null;
             // 拍ごと: the recorded bars (real time) are given in analysis time, which the tuning correction stretches.
-            bool beatsMode = !chroma && SelectedPipeline?.Pipeline == DetectionPipeline.Beats && _beatServices is not null;
+            bool beatsMode = !chroma;
             double gridFactor = Tuning.TimeFactor(audio.SampleRate, tuningHz);
             var analysisGrid = beatsMode && _barGrid is { } g
                 ? new BarGrid(g.Bpm * gridFactor, g.BeatsPerBar, g.OffsetSeconds / gridFactor) : null;
@@ -1103,8 +1162,7 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
                 pieces = Retune(pieces, tuningHz, f => Volatile.Write(ref timeFactor, f));
                 var mono = _preprocessor.ProcessStream(pieces);             // stage 2
                 if (chroma) return _chroma.AnalyzeStreaming(mono, updates, ct);
-                var service = beatsMode ? _beatServices![_analysisSensitivity] : _services[_analysisSensitivity];
-                return service.AnalyzeStreaming(mono, updates, null, ct, analysisGrid); // stages 3–6
+                return _service.AnalyzeStreaming(mono, updates, null, ct, analysisGrid); // stages 3–6
             }, ct);
 
             finished = true;
@@ -1112,7 +1170,7 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
             if (beatsMode)
             {
                 // The Viterbi over the beats already used the context and the key; the change speed only reruns it.
-                var take = (analysis, _beatServices![_analysisSensitivity]);
+                var take = (analysis, _service);
                 _beatTake = take;
                 analysis = WithChangeSpeed(take);
                 _analysis = analysis;
@@ -1630,7 +1688,7 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
     private readonly HarmonicFilter _harmonics = new();
 
     /// <summary>検出の感度 the shown analysis was made with: decides which notes the classifier counted.</summary>
-    private DetectionSensitivity _analysisSensitivity = DetectionSensitivity.Normal;
+    private static readonly DetectionSensitivity _analysisSensitivity = ChordPageSettings.SensitivityFor(null);
 
     /// <summary>
     /// MIDI pitches the chord decision counted during a chord, moved by the transposition, low to high, each once.
@@ -1939,7 +1997,7 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
     public void Dispose()
     {
         // A change made just before closing is still waiting for the timer.
-        if (_settingsSaveTimer.IsEnabled) { _settingsSaveTimer.Stop(); CurrentSettings().Save(); }
+        FlushPendingSettings();
         _recorder.LevelChanged -= OnRecorderLevel;
         _asio.AudioReceived -= OnAsioAudio;
         if (_tempo is not null) _tempo.TempoChanged -= OnTempoChanged;
