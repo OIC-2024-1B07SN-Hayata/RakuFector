@@ -37,7 +37,11 @@ public sealed record BeatRow(int Index, double Start, double End, double[] Chrom
 /// It depends on the audio and on the beat / brush settings only, so a parameter search can compute it once per take.
 /// </summary>
 public sealed record BeatContext(OnsetEnvelope? Onsets, BeatTimeline Beats, List<(double Start, double End)> Units,
-    List<(double Start, double End)> Brushes);
+    List<(double Start, double End)> Brushes)
+{
+    /// <summary><see cref="BrushDetectorMode.Soft"/>: the brush-stroke probability over time (<see cref="Brushes"/> is empty then); null otherwise.</summary>
+    public BrushCurve? BrushCurve { get; init; }
+}
 
 /// <summary>
 /// The scores of a take (stages A, C, D of <see cref="BeatChordPipeline"/>): the options they were made with, the context,
@@ -70,6 +74,9 @@ public sealed class BeatChordPipeline
 
     public StrokeQualityOptions? StrokeOptions { get; }
 
+    /// <summary>Weights of <see cref="BeatChordOptions.BrushDetector"/>; null = the app's own (<see cref="BrushClassifier.Default"/>).</summary>
+    public BrushClassifier? BrushWeights { get; init; }
+
     public IReadOnlyList<BeatChordState> States => _scorer.States;
 
     /// <param name="activations">Model output (needed for the BasicPitch chroma; optional for Cqt).</param>
@@ -97,6 +104,13 @@ public sealed class BeatChordPipeline
             : onsets is not null ? Regularized(BeatTracker.Track(onsets, durationSeconds, o), o)
             : new BeatTimeline([], o.TempoCenterBpm, o.DefaultBeatsPerBar, 0, Estimated: true));
         var units = beats.Units(o.Unit, durationSeconds);
+        if (o.BrushDetector != BrushDetectorMode.Off && activations is not null && audio.Length > 0 && (BrushWeights ?? BrushClassifier.Default) is { } detector)
+        {
+            var curve = detector.Detect(activations, audio);
+            return o.BrushDetector == BrushDetectorMode.Hard
+                ? new BeatContext(onsets, beats, units, curve.Spans(detector.Threshold))
+                : new BeatContext(onsets, beats, units, []) { BrushCurve = curve };
+        }
         var strokes = StrokeOptions is { Enabled: true } so ? new StrokeQuality(so) : null;
         var brushes = BeatAggregator.BrushStrokes(onsets, audio, activations, strokes, units.Count > 0 ? units[^1].End : 0, o);
         return new BeatContext(onsets, beats, units, brushes);
@@ -130,7 +144,8 @@ public sealed class BeatChordPipeline
             : activations is null ? ChromaFrames.Empty
             : o.Filters.AnyEnabled ? FilteredChroma(activations, context, o, null)
             : FrameChroma.FromActivations(activations, o);
-        var features = BeatAggregator.Aggregate(frames, context.Units, context.Onsets, audio, context.Brushes, o);
+        var features = BeatAggregator.AggregateWeighted(frames, context.Units, context.Onsets, audio, context.Brushes,
+            context.BrushCurve?.Weights(frames.Times), o);
         if (o.BassSource != BassSourceMode.BasicPitch && audio.Length > 0)
             features = LowBandBass.Apply(features, audio, BasicPitchConstants.SampleRate, o.BassSource);
         return new BeatScores(o, context, features, StateProbabilities(features, o), activations, notes, durationSeconds);
@@ -184,12 +199,14 @@ public sealed class BeatChordPipeline
         int[] ToOutputPath(int[] p) => sumFirst || !_scorer.HasExtraStates ? p : [.. p.Select(i => States[i].OutputIndex)];
 
         // Viterbi once; with UseKey, the key from that result, then once more favouring the key's chords.
+        // The key does not depend on the display segments, so the first pass makes none when a second one may follow.
         var path = ToOutputPath(BeatChordViterbi.Decode(viterbiInput, viterbiStates, o));
-        var chords = ToChords(features, probabilities, path);
-        if (o.UseKey && _keys.Estimate(new ChordAnalysis(scores.Notes, chords, scores.DurationSeconds)) is { } key)
+        var chords = ToChords(features, probabilities, path, o.UseKey ? null : scores.Notes);
+        if (o.UseKey)
         {
-            path = ToOutputPath(BeatChordViterbi.Decode(viterbiInput, viterbiStates, o, key.Key));
-            chords = ToChords(features, probabilities, path);
+            if (_keys.Estimate(new ChordAnalysis(scores.Notes, chords, scores.DurationSeconds)) is { } key)
+                path = ToOutputPath(BeatChordViterbi.Decode(viterbiInput, viterbiStates, o, key.Key));
+            chords = ToChords(features, probabilities, path, scores.Notes);
         }
         var shown = _scorer.OutputStates;
 
@@ -232,39 +249,29 @@ public sealed class BeatChordPipeline
     }
 
     /// <summary>Runs of equal states → chords; each with the mean probability of its units and their averaged candidates.</summary>
-    private List<DetectedChord> ToChords(List<BeatFeature> features, List<double[]> probabilities, int[] path)
+    /// <remarks><paramref name="notes"/> null: no display segments.</remarks>
+    private List<DetectedChord> ToChords(List<BeatFeature> features, List<double[]> probabilities, int[] path, IReadOnlyList<NoteEvent>? notes)
     {
         var chords = new List<DetectedChord>();
         int from = 0;
         for (int i = 1; i <= path.Length; i++)
         {
             if (i < path.Length && path[i] == path[from]) continue;
-            chords.Add(MakeChord(features, probabilities, path[from], from, i));
+            chords.Add(MakeChord(features, probabilities, path[from], from, i, notes));
             from = i;
         }
         return chords;
     }
 
-    private DetectedChord MakeChord(List<BeatFeature> features, List<double[]> probabilities, int state, int from, int to)
+    private DetectedChord MakeChord(List<BeatFeature> features, List<double[]> probabilities, int state, int from, int to,
+        IReadOnlyList<NoteEvent>? notes)
     {
         var shownStates = _scorer.OutputStates; // probabilities and the path are per output class here
         double start = features[from].Start, end = features[to - 1].End;
-        var chroma = new double[12];
-        var bass = new double[12];
         var mean = new double[shownStates.Count];
         for (int i = from; i < to; i++)
-        {
-            double w = features[i].End - features[i].Start;
-            for (int pc = 0; pc < 12; pc++) { chroma[pc] += w * features[i].Chroma[pc]; bass[pc] += w * features[i].Bass[pc]; }
             for (int s = 0; s < shownStates.Count; s++) mean[s] += probabilities[i][s] / (to - from);
-        }
-
-        // A segment for the display of the detected notes: every sounding pitch class once (octave 4), the bass an octave lower.
-        double top = chroma.Max();
-        var notes = Enumerable.Range(0, 12).Where(pc => top > 0 && chroma[pc] >= 0.1 * top)
-            .Select(pc => new SegmentNote(60 + pc, chroma[pc], 1)).ToList();
-        int? bassPitch = bass.Sum() > 0 ? 48 + Array.IndexOf(bass, bass.Max()) : null;
-        var segment = new NoteSegment(start, end, notes, bassPitch);
+        var segment = notes is null ? null! : DisplaySegment(features, from, to, notes); // null only in a pass that is thrown away
 
         var st = shownStates[state];
         if (st.IsNoChord) return new DetectedChord(start, end, ChordResult.NoChord, segment);
@@ -278,5 +285,56 @@ public sealed class BeatChordPipeline
             .ToList();
         var chord = st.Chord with { Score = mean[state], Confidence = ChordConfidence.Of(candidates), Candidates = candidates };
         return new DetectedChord(start, end, chord, segment);
+    }
+
+    /// <summary>
+    /// The segment shown as the chord's detected notes; it plays no part in the chord's name. Only the beats that are neither
+    /// brush strokes nor silent count, each by its length × <see cref="BeatFeature.FrameWeight"/> (which is below 1 for the
+    /// brush-like frames of the soft brush detector, 1 otherwise):
+    /// the notes are the decoded notes (real octaves) sounding in those beats, weighted by their amplitude and the time they
+    /// sound there, with <see cref="SegmentNote.Coverage"/> = the weighted share of those beats they sound in;
+    /// the bass is the strongest pitch class of the beats' bass chroma, an octave below middle C.
+    /// When no beat counts (a run of brush strokes kept on the previous chord), there are no notes and no bass.
+    /// </summary>
+    public static NoteSegment DisplaySegment(IReadOnlyList<BeatFeature> features, int from, int to, IReadOnlyList<NoteEvent> notes)
+    {
+        ArgumentNullException.ThrowIfNull(features);
+        ArgumentNullException.ThrowIfNull(notes);
+        double start = features[from].Start, end = features[to - 1].End;
+        var bass = new double[12];
+        var weight = new Dictionary<int, double>();
+        var sounding = new Dictionary<int, double>();
+        double total = 0;
+        var near = notes.Where(n => n.EndSeconds > start && n.StartSeconds < end).GroupBy(n => n.Pitch).ToList();
+        for (int i = from; i < to; i++)
+        {
+            var f = features[i];
+            double length = f.End - f.Start;
+            if (f.IsBrushing || f.IsSilent || length <= 0 || f.FrameWeight <= 0) continue;
+            double w = length * f.FrameWeight;
+            total += w;
+            for (int pc = 0; pc < 12; pc++) bass[pc] += w * f.Bass[pc];
+            // A note sounds in the beat when it covers a tenth of a second of it (or half of a shorter beat).
+            double enough = Math.Min(0.1, length / 2);
+            foreach (var pitch in near)
+            {
+                double overlap = 0, strength = 0;
+                foreach (var n in pitch)
+                {
+                    double o = Math.Min(n.EndSeconds, f.End) - Math.Max(n.StartSeconds, f.Start);
+                    if (o <= 0) continue;
+                    overlap += o;
+                    strength += o * n.Amplitude;
+                }
+                if (overlap <= 0) continue;
+                weight[pitch.Key] = weight.GetValueOrDefault(pitch.Key) + f.FrameWeight * strength;
+                if (overlap >= enough) sounding[pitch.Key] = sounding.GetValueOrDefault(pitch.Key) + w;
+            }
+        }
+        if (total <= 0) return new NoteSegment(start, end, [], null);
+        var shown = weight.OrderBy(p => p.Key)
+            .Select(p => new SegmentNote(p.Key, p.Value, Math.Min(1, sounding.GetValueOrDefault(p.Key) / total))).ToList();
+        int? bassPitch = bass.Sum() > 0 ? 48 + Array.IndexOf(bass, bass.Max()) : null;
+        return new NoteSegment(start, end, shown, bassPitch);
     }
 }

@@ -132,7 +132,7 @@ public static class SuiteMetrics
     }
 
     /// <summary>The reference label with the longest overlap of [start, end) (null when none).</summary>
-    private static string? MajorityLabel(IReadOnlyList<RefSpan> refs, double start, double end)
+    internal static string? MajorityLabel(IReadOnlyList<RefSpan> refs, double start, double end)
     {
         string? best = null;
         double most = 0;

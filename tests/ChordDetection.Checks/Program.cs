@@ -1461,6 +1461,378 @@ Check(ChordDetection.Core.Evaluation.ChordAccuracyEvaluator.ParseLabels(["# bpm=
         $"beat regularisation: noisy equal beats → equal spacing (worst {w1:P0}); a tempo change ({w2:P0}) → keptBeats");
 }
 
+// ---------- bar lines from estimated beats follow the beats, not the tempo estimate ----------
+{
+    // Beats played at 92 BPM from 1.428 s, the tempo estimate says 90.72 (as code.wav): the lines must not drift.
+    var played = Enumerable.Range(0, 40).Select(k => 1.428 + k * 60 / 92.0).ToList();
+    var est = new ChordDetection.Core.Beats.BeatTimeline(played, 90.72, 4, 0, Estimated: true);
+    var g = est.ToBarGrid()!;
+    double worst = played.Select((t, k) => Math.Abs(g.OffsetSeconds + k * g.BeatSeconds - t) / g.BeatSeconds).Max();
+    Check(Math.Abs(g.Bpm - 92) < 0.01 && Math.Abs(g.OffsetSeconds - 1.428) < 1e-6 && worst < 0.01,
+        $"bar lines: estimated beats at 92 BPM with a tempo estimate of 90.72 → grid {g.Bpm:0.00} BPM, worst {worst:0.000} beat");
+    // A beat missed by the tracker (a gap of two beats) does not bend the line.
+    var missed = played.Where((_, k) => k != 17).ToList();
+    var gm = new ChordDetection.Core.Beats.BeatTimeline(missed, 90.72, 4, 0, Estimated: true).ToBarGrid()!;
+    Check(Math.Abs(gm.Bpm - 92) < 0.01 && Math.Abs(gm.OffsetSeconds - 1.428) < 1e-6, "bar lines: a missed beat keeps the fitted tempo and bar 1");
+    // Known grids keep their own tempo and bar 1 (recorded with the drums / click).
+    var recorded = new BarGrid(92, 4, 0.3);
+    var back = ChordDetection.Core.Beats.BeatTimeline.FromBarGrid(recorded, 30).ToBarGrid()!;
+    Check(back.Bpm == 92 && Math.Abs(back.OffsetSeconds - 0.3) < 1e-9, "bar lines: a recorded grid is drawn with its own tempo and bar 1");
+}
+
+// ---------- saved settings of the chord page: an older file does not hide new detection defaults ----------
+{
+    static ChordDetection.App.Services.ChordPageSettings Read(string json) =>
+        System.Text.Json.JsonSerializer.Deserialize<ChordDetection.App.Services.ChordPageSettings>(json)!.Migrated();
+    var old = Read("""{"TimelineSeconds":10,"ShowDegrees":true,"LineDivision":16,"TuningHz":442,"Sensitivity":"Loose","Pipeline":"Notes","ChordNameStyle":"TriadWithBass","ChangeSpeed":"Slow"}""");
+    Check(old.Sensitivity is null && old.ChangeSpeed is null && old is { TimelineSeconds: 10, ShowDegrees: true, LineDivision: 16, TuningHz: 442, ChordNameStyle: "TriadWithBass" },
+        "settings: a file without a version loses the judgement settings and keeps the display settings and the tuning");
+    var now = old with { ChangeSpeed = "Slow", Sensitivity = "Loose" };
+    Check(Read(System.Text.Json.JsonSerializer.Serialize(now)) is { ChangeSpeed: "Slow", Sensitivity: "Loose", Version: ChordDetection.App.Services.ChordPageSettings.CurrentVersion },
+        "settings: a choice saved with the current version is kept");
+
+    // 検出の感度 is fixed at 標準: files from earlier builds with "Strict" / "Loose" still read, and the analysis uses 標準.
+    var strictV1 = Read("""{"Version":1,"TuningHz":442,"Sensitivity":"Strict","ChangeSpeed":"Fast"}""");
+    var looseV1 = Read("""{"Version":1,"Sensitivity":"Loose","ChangeSpeed":"Slow"}""");
+    var looseV0 = Read("""{"TuningHz":440,"Sensitivity":"Loose","ChangeSpeed":"Fast"}""");
+    Check(strictV1 is { TuningHz: 442, ChangeSpeed: "Fast" } && looseV1 is { ChangeSpeed: "Slow" } && looseV0.ChangeSpeed is null,
+        "settings: old files with Strict / Loose still read; the change speed is kept as before (version 1) or reset (no version)");
+    Check(new[] { strictV1.Sensitivity, looseV1.Sensitivity, looseV0.Sensitivity, "Normal", null, "Bogus" }
+            .All(s => ChordDetection.App.Services.ChordPageSettings.SensitivityFor(s) == DetectionSensitivity.Normal),
+        "settings: every saved sensitivity (Strict, Loose, Normal, none, unknown) is analysed at 標準");
+}
+
+// ---------- per-song settings (曲ごとの設定) ----------
+{
+    // A temporary folder: the checks never touch the app's own settings files.
+    string settingsDir = Path.Combine(Path.GetTempPath(), "rakufector-checks-" + Guid.NewGuid().ToString("N"));
+    var store = new ChordDetection.App.Services.SongSettingsStore(settingsDir);
+    // No file: Lookup returns null.
+    store.Load();
+    Check(store.Lookup("/path/to/song.wav", "abc123") is null, "song settings: empty store returns null");
+
+    // Save and look up by path.
+    store.Save("/path/to/song.wav", "abc123", "Loose", "Fast");
+    var found = store.Lookup("/path/to/song.wav", "abc123");
+    Check(found is { Sensitivity: "Loose", ChangeSpeed: "Fast" }, "song settings: saved and loaded by path");
+
+    // Look up by hash (file moved).
+    var byHash = store.Lookup("/new/path/song.wav", "abc123");
+    Check(byHash is { Sensitivity: "Loose", ChangeSpeed: "Fast" }, "song settings: found by hash after file move");
+    // The path should be updated.
+    Check(store.Lookup("/new/path/song.wav", "abc123") is { Path: "/new/path/song.wav" }, "song settings: path updated after hash lookup");
+
+    // Same name, different hash (re-recorded): settings kept, hash updated.
+    store.Save("/new/path/song.wav", "hash_v1", "Strict", "Slow");
+    store.Lookup("/new/path/song.wav", "hash_v2"); // re-recorded
+    var after = store.Lookup("/new/path/song.wav", "hash_v2");
+    Check(after is { Sensitivity: "Strict", ChangeSpeed: "Slow", Hash: "hash_v2" }, "song settings: re-recording keeps settings and updates hash");
+
+    // A second song doesn't interfere.
+    store.Save("/other/song.wav", "other_hash", "Normal", "Normal");
+    Check(store.Lookup("/new/path/song.wav", "hash_v2") is { Sensitivity: "Strict" }
+        && store.Lookup("/other/song.wav", "other_hash") is { Sensitivity: "Normal" },
+        "song settings: two songs don't interfere");
+
+    // A song saved by an earlier build with 厳しめ: its change speed still applies, its sensitivity is analysed at 標準.
+    var (savedSens, savedSpeed) = ChordDetection.App.Services.SongSettingsStore.Resolve(store.Lookup("/new/path/song.wav", "hash_v2"), null);
+    Check(savedSens == "Strict" && savedSpeed == "Slow"
+            && ChordDetection.App.Services.ChordPageSettings.SensitivityFor(savedSens) == DetectionSensitivity.Normal,
+        "song settings: a song saved with Strict keeps its change speed and is analysed at 標準");
+
+    // Hash computation: a small temp file gives a 64-char hex string; missing file gives empty.
+    string tmp = Path.GetTempFileName();
+    try
+    {
+        File.WriteAllText(tmp, "hello");
+        string hash = ChordDetection.App.Services.SongSettingsStore.ComputeHash(tmp);
+        Check(hash.Length == 64, $"song settings: hash is 64 hex chars (got {hash.Length})");
+    }
+    finally { File.Delete(tmp); }
+    Check(ChordDetection.App.Services.SongSettingsStore.ComputeHash("/nonexistent/file.wav") == "",
+        "song settings: missing file returns empty hash");
+
+    // Corrupt / missing overrides file doesn't crash.
+    var store2 = new ChordDetection.App.Services.SongSettingsStore(Path.Combine(settingsDir, "none"));
+    store2.Load(); // no file
+    Check(store2.Lookup("/any", "any") is null, "song settings: missing overrides file doesn't crash");
+
+    // Changing a song's settings leaves the common settings (chord-page.json) as they were.
+    {
+        string dir = Path.Combine(settingsDir, "common");
+        var common = new ChordDetection.App.Services.ChordPageSettings
+        {
+            Version = ChordDetection.App.Services.ChordPageSettings.CurrentVersion, Sensitivity = "Normal", ChangeSpeed = "Normal", TuningHz = 440,
+        };
+        common.Save(dir);
+        string before = File.ReadAllText(Path.Combine(dir, "chord-page.json"));
+        // As the page does: a song is open, its settings are changed, then the save timer writes both files.
+        var loaded = ChordDetection.App.Services.ChordPageSettings.Load(dir);
+        var songs = new ChordDetection.App.Services.SongSettingsStore(dir);
+        songs.Load();
+        var onPage = loaded! with { Sensitivity = "Loose", ChangeSpeed = "Fast" };
+        onPage.ForCommonFile(songOpen: true, loaded).Save(dir);
+        songs.Save("/songs/a.wav", "hash_a", onPage.Sensitivity, onPage.ChangeSpeed);
+        bool unchanged = File.ReadAllText(Path.Combine(dir, "chord-page.json")) == before
+            && ChordDetection.App.Services.ChordPageSettings.Load(dir) is { Sensitivity: "Normal", ChangeSpeed: "Normal" };
+        var reread = new ChordDetection.App.Services.SongSettingsStore(dir);
+        reread.Load();
+        // Display settings changed meanwhile still reach the common file; with no song open the judgement settings do too.
+        var display = onPage with { TuningHz = 442 };
+        display.ForCommonFile(songOpen: true, loaded).Save(dir);
+        bool displayKept = ChordDetection.App.Services.ChordPageSettings.Load(dir) is { TuningHz: 442, Sensitivity: "Normal", ChangeSpeed: "Normal" };
+        bool noSong = onPage.ForCommonFile(songOpen: false, loaded) is { Sensitivity: "Loose", ChangeSpeed: "Fast" };
+        Check(unchanged && reread.Lookup("/songs/a.wav", "hash_a") is { Sensitivity: "Loose", ChangeSpeed: "Fast" } && displayKept && noSong,
+            "song settings: changing a song's settings leaves 感度 and 切り替えの速さ of chord-page.json unchanged (the song keeps its own)");
+    }
+
+    // A broken chord-song-overrides.json: no crash, the common settings are used.
+    {
+        string dir = Path.Combine(settingsDir, "broken");
+        Directory.CreateDirectory(dir);
+        var common = new ChordDetection.App.Services.ChordPageSettings
+        {
+            Version = ChordDetection.App.Services.ChordPageSettings.CurrentVersion, Sensitivity = "Strict", ChangeSpeed = "Slow",
+        };
+        string[] broken = ["{\"Songs\":[{\"Path\":\"/songs/a.wav\",", "not json", "", "[1,2]", "{\"Songs\":[null]}", "{\"Songs\":null}", "null",
+            "{\"Songs\":[{\"Path\":null,\"Hash\":null,\"Sensitivity\":\"Loose\"}]}", "\u0000\u0001"];
+        var failures = new List<string>();
+        foreach (string text in broken)
+        {
+            File.WriteAllText(Path.Combine(dir, "chord-song-overrides.json"), text);
+            try
+            {
+                var songs = new ChordDetection.App.Services.SongSettingsStore(dir);
+                songs.Load();
+                var entry = songs.Lookup("/songs/a.wav", "hash_a");
+                if (ChordDetection.App.Services.SongSettingsStore.Resolve(entry, common) != ("Strict", "Slow")) failures.Add($"{text}: not the common settings");
+                songs.Save("/songs/a.wav", "hash_a", "Loose", "Fast"); // the next save writes a good file again
+                var again = new ChordDetection.App.Services.SongSettingsStore(dir);
+                again.Load();
+                if (again.Lookup("/songs/a.wav", "hash_a") is not { Sensitivity: "Loose", ChangeSpeed: "Fast" }) failures.Add($"{text}: not rewritten");
+            }
+            catch (Exception ex) { failures.Add($"{text}: {ex.GetType().Name}"); }
+        }
+        Check(failures.Count == 0 && ChordDetection.App.Services.SongSettingsStore.Resolve(null, null) == ("Normal", "Normal"),
+            $"song settings: a broken chord-song-overrides.json does not crash and the common settings are used ({broken.Length} kinds){(failures.Count > 0 ? ": " + string.Join("; ", failures) : "")}");
+    }
+    // Recording after a song was opened: from the start of the recording, changes are not the previous song's.
+    {
+        string dir = Path.Combine(settingsDir, "recording");
+        var common = new ChordDetection.App.Services.ChordPageSettings
+        {
+            Version = ChordDetection.App.Services.ChordPageSettings.CurrentVersion, Sensitivity = "Normal", ChangeSpeed = "Normal",
+        };
+        common.Save(dir);
+        var songs = new ChordDetection.App.Services.SongSettingsStore(dir);
+        songs.Load();
+        bool openedNone = songs.Open("/songs/a.wav", "hash_a") is null && songs.HasOpenSong;
+        songs.SaveForOpenSong("Loose", "Fast"); // song A gets its own settings
+        songs.Close();                          // a recording starts
+        bool closed = !songs.HasOpenSong;
+        songs.SaveForOpenSong("Strict", "Slow"); // changed while recording: nothing for a song
+        var onPage = common with { Sensitivity = "Strict", ChangeSpeed = "Slow" };
+        var written = onPage.ForCommonFile(songs.HasOpenSong, common); // …but the common settings take it
+        written.Save(dir);
+        var reread = new ChordDetection.App.Services.SongSettingsStore(dir);
+        reread.Load();
+        bool aKept = reread.Lookup("/songs/a.wav", "hash_a") is { Sensitivity: "Loose", ChangeSpeed: "Fast" };
+        bool commonTook = ChordDetection.App.Services.ChordPageSettings.Load(dir) is { Sensitivity: "Strict", ChangeSpeed: "Slow" };
+        // The recording stops: the take opens with the common settings, and its changes are its own, not A's.
+        var takeEntry = songs.Open("/rec/rec_1.wav", "hash_rec");
+        bool takeCommon = ChordDetection.App.Services.SongSettingsStore.Resolve(takeEntry, written) == ("Strict", "Slow");
+        songs.SaveForOpenSong("Normal", "Fast");
+        reread = new ChordDetection.App.Services.SongSettingsStore(dir);
+        reread.Load();
+        bool takeOwn = reread.Lookup("/rec/rec_1.wav", "hash_rec") is { Sensitivity: "Normal", ChangeSpeed: "Fast" }
+            && reread.Lookup("/songs/a.wav", "hash_a") is { Sensitivity: "Loose", ChangeSpeed: "Fast" };
+        Check(openedNone && closed && aKept && commonTook && takeCommon && takeOwn,
+            "song settings: after a recording starts, changes go to the common settings and not to the song opened before; the take then has its own");
+    }
+    try { Directory.Delete(settingsDir, true); } catch (IOException) { }
+}
+
+// ---------- trained brush-stroke detector ----------
+{
+    const int sr = BasicPitchConstants.SampleRate;
+    // Chord, brush, brush, brush on the 16th notes of 125 BPM (0.12 s) from 0.5 s on: tones and Noisy.AddBrush.
+    const double one = 0.5, cell = 0.12;
+    var rng = new Random(5);
+    var x = new float[(int)(5.5 * sr)];
+    var strokes = new List<(double Time, bool Brush)>();
+    for (int n = 0; n < 40; n++)
+    {
+        double t = one + n * cell;
+        strokes.Add((t, n % 4 != 0));
+        if (n % 4 != 0) { Noisy.AddBrush(x, (int)(t * sr), 0.3f, rng); continue; }
+        for (int i = 0; i < (int)(cell * sr); i++)
+            foreach (double f in new[] { 220.0, 261.6, 329.6 }) x[(int)(t * sr) + i] += (float)(0.15 * Math.Sin(2 * Math.PI * f * i / sr));
+    }
+    int frames = (int)(5.5 * BasicPitchConstants.FramesPerSecond);
+    var note = new float[frames * 88];
+    var onset = new float[frames * 88];
+    for (int i = 0; i < note.Length; i++) { note[i] = (float)rng.NextDouble() * 0.3f; onset[i] = (float)rng.NextDouble() * 0.2f; }
+    for (int f = 0; f < frames; f++)
+    {
+        int c = (int)Math.Floor((BasicPitchConstants.FrameToSeconds(f) - one) / cell);
+        if (c >= 0 && c < 40 && c % 4 == 0) foreach (int midi in new[] { 57, 60, 64 }) note[f * 88 + midi - 21] = 0.9f;
+    }
+    var act = new NoteActivations(note, onset);
+    var bf = ChordDetection.Core.Signal.BrushFeatures.Compute(act, x);
+
+    var pattern = Su.BrushPattern.Read("""{"bpm":125,"beatsPerBar":4,"barOneSeconds":0.5,"pattern":"CBBB"}""");
+    var labels = Su.BrushLabels.Of(Su.BrushTakeKind.Mix, bf.Times, [.. bf.Times.Select(_ => -20.0)], [.. strokes.Select(s => s.Time)], pattern, new Su.BrushLabelOptions());
+    bool right = true;
+    int used = 0;
+    for (int f = 0; f < frames; f++)
+    {
+        double t = bf.Times[f];
+        int k = strokes.FindLastIndex(s => s.Time <= t);
+        if (k < 0 && labels[f] != Su.BrushLabels.Unused) right = false;
+        if (k < 0 || t >= one + 40 * cell || labels[f] == Su.BrushLabels.Unused) continue;
+        used++;
+        right &= (labels[f] == Su.BrushLabels.Brush) == strokes[k].Brush && t - strokes[k].Time >= 0.02 - 1e-9;
+    }
+    Check(right && used > 200, $"brush labels: every used frame of a made-up take lies on the 16th note it was played on ({used} frames)");
+
+    var ranged = Su.BrushPattern.Read("""{"margin":0.3,"ranges":[{"from":1,"to":3,"kind":"C"},{"from":3,"to":5,"kind":"b"}]}""");
+    Check(ranged.At(0.5) == '-' && ranged.At(1.2) == '-' && ranged.At(2) == 'C' && ranged.At(2.8) == '-' && ranged.At(4) == 'B' && ranged.At(5.5) == '-'
+        && Math.Abs(ranged.ToBoundary(2.9) - 0.1) < 1e-9, "brush labels: time ranges give their letter, nothing outside them and nothing within the margin of an edge");
+
+    var take = new Su.BrushTrainTake("mix_01.wav", "20000101", bf, labels);
+    var clf = Su.BrushTrainer.Fit([take], ChordDetection.Core.Signal.BrushFeatures.Default, 3, 10);
+    var p1 = clf.Probabilities(bf);
+    var p2 = ChordDetection.Core.Signal.BrushClassifier.FromJson(clf.ToJson()).Probabilities(bf);
+    Check(p1.SequenceEqual(p2), "brush weights: saved and read back, they give exactly the same probabilities");
+
+    var bo = DetectionProfiles.Beats(DetectionSensitivity.Normal);
+    var so = DetectionProfiles.StrokeQuality(DetectionSensitivity.Normal);
+    ChordDetection.Core.Beats.BeatContext Prepare(ChordDetection.Core.Beats.BrushDetectorMode m, ChordDetection.Core.Signal.BrushClassifier? w) =>
+        new ChordDetection.Core.Beats.BeatChordPipeline(bo with { BrushDetector = m }, null, so) { BrushWeights = w }.Prepare(act, x, 5.5);
+    var soft = Prepare(ChordDetection.Core.Beats.BrushDetectorMode.Soft, clf);
+    Check(soft.BrushCurve!.Probability.SequenceEqual(p1) && soft.BrushCurve.Times.SequenceEqual(bf.Times), "brush features: the app's way gives the same values as the training");
+    Check(Prepare(ChordDetection.Core.Beats.BrushDetectorMode.Hard, clf).Brushes.SequenceEqual(soft.BrushCurve.Spans(clf.Threshold)), "brush detector Hard: the spans above the threshold are the brush strokes");
+
+    var off = Prepare(ChordDetection.Core.Beats.BrushDetectorMode.Off, null);
+    Check(!File.Exists(ChordDetection.Core.Signal.BrushClassifier.DefaultPath) && bo.BrushDetector == ChordDetection.Core.Beats.BrushDetectorMode.Off
+        && new[] { ChordDetection.Core.Beats.BrushDetectorMode.Hard, ChordDetection.Core.Beats.BrushDetectorMode.Soft }.Select(m => Prepare(m, null)).All(c => c.BrushCurve is null && c.Brushes.SequenceEqual(off.Brushes)),
+        "brush detector: off by default, and without a weights file Hard and Soft behave as Off");
+
+    var fc = ChordDetection.Core.Beats.FrameChroma.FromActivations(act, bo);
+    var unweighted = ChordDetection.Core.Beats.BeatAggregator.Aggregate(fc, off.Units, off.Onsets, x, off.Brushes, bo);
+    var ones = ChordDetection.Core.Beats.BeatAggregator.AggregateWeighted(fc, off.Units, off.Onsets, x, off.Brushes, [.. fc.Times.Select(_ => 1.0)], bo);
+    Check(unweighted.Count > 0 && unweighted.Zip(ones).All(z => z.First.Chroma.SequenceEqual(z.Second.Chroma) && z.First.Bass.SequenceEqual(z.Second.Bass) && z.First.IsSilent == z.Second.IsSilent),
+        "weighted median: all weights 1 give exactly the plain medians");
+}
+
+// ---------- brush detector: the evaluation cut in time (frames around the cut are in neither part) ----------
+{
+    int n = 1000, fc = ChordDetection.Core.Signal.BrushFeatures.Count; // 10 s of frames, 10 ms splitApart
+    var rng = new Random(11);
+    double[] times = [.. Enumerable.Range(0, n).Select(i => 0.3 + i * 0.01)];
+    var labels = new sbyte[n];
+    for (int i = 0; i < n; i++)
+        labels[i] = i % 7 == 3 ? Su.BrushLabels.Unused : (int)(times[i] / 0.4) % 2 == 0 ? Su.BrushLabels.Brush : Su.BrushLabels.Chord;
+    var values = new double[n * fc];
+    for (int i = 0; i < n; i++)
+        for (int k = 0; k < fc; k++) values[i * fc + k] = rng.NextDouble() + (labels[i] == Su.BrushLabels.Brush ? 0.4 * (k % 3) : 0);
+    var take = new Su.BrushTrainTake("brush_only_02.wav", "20000101", new ChordDetection.Core.Signal.BrushFrames(times, values), labels);
+    var (trainPart, testPart, cut) = Su.BrushTimeSplit.Split(take);
+    bool splitApart = true, splitKept = true;
+    int inGap = 0;
+    for (int i = 0; i < n; i++)
+    {
+        bool tr = trainPart.Labels[i] != Su.BrushLabels.Unused, te = testPart.Labels[i] != Su.BrushLabels.Unused;
+        bool near = times[i] >= cut.Cut - 0.5 && times[i] <= cut.Cut + 0.5;
+        if (near && labels[i] != Su.BrushLabels.Unused) inGap++;
+        splitApart &= !(tr && te) && !(near && (tr || te)) && (!tr || times[i] < cut.Cut - 0.5) && (!te || times[i] > cut.Cut + 0.5);
+        splitKept &= labels[i] == Su.BrushLabels.Unused ? !tr && !te : near || (tr ? trainPart.Labels[i] == labels[i] : te && testPart.Labels[i] == labels[i]);
+    }
+    double first = times[Array.FindIndex(labels, l => l != Su.BrushLabels.Unused)], last = times[Array.FindLastIndex(labels, l => l != Su.BrushLabels.Unused)];
+    Check(splitApart && inGap > 0 && cut.Dropped == inGap && Math.Abs(cut.Cut - (first + 0.7 * (last - first))) < 1e-9
+        && cut.TrainFrames + cut.TestFrames + cut.Dropped == labels.Count(l => l != Su.BrushLabels.Unused),
+        "brush time split: no frame within 0.5 s of the cut (70 %) is in the training or the test part");
+    Check(splitKept, "brush time split: every other labelled frame keeps its label in exactly one part, unused frames stay unused");
+    var (_, _, wide) = Su.BrushTimeSplit.Split(take, 0.7, 2.0);
+    Check(Math.Abs(wide.TrainEnd - (wide.Cut - 1)) < 1e-9 && Math.Abs(wide.TestStart - (wide.Cut + 1)) < 1e-9 && wide.Dropped > cut.Dropped,
+        "brush time split: the dropped width can be set (2 s drops more than the default 1 s)");
+    // Changing everything after the start of the test part does not change the weights: the test part is not trained on.
+    var features = ChordDetection.Core.Signal.BrushFeatures.Default;
+    var w1 = Su.BrushTrainer.Fit([trainPart], features, 3, 1);
+    var spoiled = (double[])values.Clone();
+    for (int i = 0; i < n; i++) if (times[i] > cut.TestStart) for (int k = 0; k < fc; k++) spoiled[i * fc + k] = 100 + rng.NextDouble();
+    var w2 = Su.BrushTrainer.Fit([trainPart with { Frames = new ChordDetection.Core.Signal.BrushFrames(times, spoiled) }], features, 3, 1);
+    Check(w1.Weights.SequenceEqual(w2.Weights) && w1.Bias == w2.Bias && w1.Mean.SequenceEqual(w2.Mean),
+        "brush time split: the frames of the test part do not reach the training (weights and means unchanged)");
+}
+
+// ---------- brush detector: recording setup check and the spliced comparison ----------
+{
+    int n = 800, fc = ChordDetection.Core.Signal.BrushFeatures.Count;
+    double[] times = [.. Enumerable.Range(0, n).Select(i => 0.2 + i * 0.01)];
+    Su.BrushTrainTake Brushes(string name, string day, int seed, double shift)
+    {
+        var rng = new Random(seed);
+        var v = new double[n * fc];
+        for (int i = 0; i < v.Length; i++) v[i] = rng.NextDouble() + shift;
+        return new Su.BrushTrainTake(name, day, new ChordDetection.Core.Signal.BrushFrames(times, v),
+            [.. Enumerable.Range(0, n).Select(i => i % 9 == 4 ? Su.BrushLabels.Unused : Su.BrushLabels.Brush)]);
+    }
+    var features = ChordDetection.Core.Signal.BrushFeatures.Default;
+    var same = Su.BrushEnvCheck.Run([Brushes("brush_only_01.wav", "20000101", 1, 0)], [Brushes("brush_only_02.wav", "20000102", 2, 0)], features, 3);
+    var apartDays = Su.BrushEnvCheck.Run([Brushes("brush_only_01.wav", "20000101", 1, 0)], [Brushes("brush_only_02.wav", "20000102", 2, 0.5)], features, 3);
+    Check(!same.Suspect && same.Separation < 0.7 && apartDays.Suspect && apartDays.Separation >= 0.9,
+        $"brush env check: the same setup cannot be told apart (AUC {same.Auc:0.00}), a shifted one is flagged (AUC {apartDays.Auc:0.00})");
+    Check(Su.BrushTimeSplit.Auc([(0.1, false), (0.3, true), (0.35, false), (0.8, true)]) == 0.75
+        && Su.BrushTimeSplit.Auc([(0.5, true), (0.5, false)]) == 0.5, "brush env check: AUC by ranks, ties count half");
+
+    // Splice: chord windows of 2 s and brush windows of 1 s, only from the test parts.
+    sbyte[] Kind(sbyte l) => [.. Enumerable.Range(0, n).Select(i => i % 11 == 5 ? Su.BrushLabels.Unused : l)];
+    var chordTake = new Su.BrushTrainTake("chord_only_01.wav", "20000101", new ChordDetection.Core.Signal.BrushFrames(times, new double[n * fc]), Kind(Su.BrushLabels.Chord));
+    var brushTake = new Su.BrushTrainTake("brush_only_02.wav", "20000101", new ChordDetection.Core.Signal.BrushFrames(times, new double[n * fc]), Kind(Su.BrushLabels.Brush));
+    var (_, chordTest, chordCut) = Su.BrushTimeSplit.Split(chordTake, 0.5);
+    var (_, brushTest, brushCut) = Su.BrushTimeSplit.Split(brushTake, 0.5);
+    var plan = Su.BrushSplice.Plan([chordTest], [brushTest]);
+    bool alternate = plan.Count > 0 && plan.Count % 2 == 0 && plan.Select((p, i) => p.Brush == (i % 2 == 1)
+        && Math.Abs(p.Length - (p.Brush ? 1.0 : 2.0)) < 1e-9 && Math.Abs(p.At - (i / 2 * 3.0 + (p.Brush ? 2 : 0))) < 1e-9).All(x => x);
+    bool testOnly = plan.All(p => p.Source > (p.Brush ? brushCut : chordCut).TestStart && p.Source + p.Length <= times[^1] + 1e-9);
+    Check(alternate && testOnly, $"brush splice: {plan.Count / 2} times 4 chord beats then 2 brush beats, every piece from the test part");
+    var audio = Su.BrushSplice.Audio(plan, [Enumerable.Repeat(0.5f, 9 * 22050).ToArray(), Enumerable.Repeat(-0.5f, 9 * 22050).ToArray()], 22050);
+    Check(audio.Length == (int)Math.Round(plan.Count / 2 * 3.0 * 22050) && audio[22050] == 0.5f && audio[(int)(2.5 * 22050)] == -0.5f && Math.Abs(audio[2 * 22050]) < 0.01f
+        && Su.BrushSplice.Beats(plan).Beats.Count == plan.Count / 2 * 6 + 1, "brush splice: the audio and the beats follow the plan, joins fade to silence");
+    ChordDetection.Core.Beats.BeatRow Row(string top1, double p1, double p2) => new(0, 0, 0.5, new double[12], new double[12], false, true, top1, p1, "G", p2, top1);
+    Check(Su.BrushSplice.Judge(Row("C", 0.5, 0.2), "C") == Su.BrushSplice.Keep.Kept && Su.BrushSplice.Judge(Row("Am", 0.5, 0.2), "C") == Su.BrushSplice.Keep.Lost
+        && Su.BrushSplice.Judge(Row("C", 0.04, 0.04), "C") == Su.BrushSplice.Keep.Tied, "brush splice: a tie for first (all the same) never counts as kept");
+}
+
+// ---------- beat-wise: the detected notes shown for a chord (display only) ----------
+{
+    double[] Pc(params int[] pcs) { var v = new double[12]; foreach (int p in pcs) v[p] = 1; return v; }
+    double[] all = [.. Enumerable.Repeat(1.0, 12)];
+    ChordDetection.Core.Beats.BeatFeature Beat(int i, double[] bass, bool brush = false, bool silent = false) =>
+        new(i * 0.5, i * 0.5 + 0.5, brush ? all : Pc(0, 4, 7), bass, silent, brush);
+    // Beats 0-1: C chord with C2 and E3 G3 C4 (and E2 in the bass chroma of the brush beats); beats 2-3: brush strokes with every note.
+    var beats = new List<ChordDetection.Core.Beats.BeatFeature> { Beat(0, Pc(0)), Beat(1, Pc(0)), Beat(2, Pc(4), brush: true), Beat(3, Pc(4), brush: true) };
+    beats[2] = beats[2] with { Bass = [.. Pc(4).Select(x => 10 * x)] };
+    var noteEvents = new List<NoteEvent> { new(0, 1.0, 36, 0.8), new(0, 1.0, 52, 0.6), new(0, 1.0, 55, 0.6), new(0, 0.5, 60, 0.5) };
+    noteEvents.AddRange(Enumerable.Range(0, 12).Select(p => new NoteEvent(1.0, 2.0, 64 + p, 0.9)));
+    var seg = ChordDetection.Core.Beats.BeatChordPipeline.DisplaySegment(beats, 0, 4, noteEvents);
+    Check(seg.Notes.Select(n => n.Pitch).SequenceEqual([36, 52, 55, 60]) && seg.BassPitch == 48 && seg.StartSeconds == 0 && seg.EndSeconds == 2,
+        "beat display: the notes are the decoded notes with their octaves, brush-stroke beats left out of the notes and of the bass");
+    Check(Math.Abs(seg.Notes.Single(n => n.Pitch == 60).Coverage - 0.5) < 1e-9 && seg.Notes.Single(n => n.Pitch == 36).Coverage == 1,
+        "beat display: coverage is the share of the kept beats a note sounds in");
+    var onlyBrush = ChordDetection.Core.Beats.BeatChordPipeline.DisplaySegment(beats, 2, 4, noteEvents);
+    var onlySilent = ChordDetection.Core.Beats.BeatChordPipeline.DisplaySegment([Beat(0, Pc(0), silent: true)], 0, 1, noteEvents);
+    Check(onlyBrush.Notes.Count == 0 && onlyBrush.BassPitch is null && onlySilent.Notes.Count == 0 && onlySilent.BassPitch is null
+        && onlyBrush.StartSeconds == 1 && onlyBrush.EndSeconds == 2, "beat display: a chord of only brush-stroke or silent beats shows no notes and no bass");
+    // Soft detector: no beat is marked, the brush-like beat counts by its frame weight.
+    var soft = new List<ChordDetection.Core.Beats.BeatFeature> { Beat(0, Pc(0)) with { FrameWeight = 0.9 }, Beat(1, Pc(4)) with { FrameWeight = 0.05 } };
+    var softSeg = ChordDetection.Core.Beats.BeatChordPipeline.DisplaySegment(soft, 0, 2,
+        [new NoteEvent(0, 0.5, 48, 0.5), new NoteEvent(0.5, 1.0, 49, 0.5)]);
+    Check(softSeg.BassPitch == 48 && softSeg.Notes.Single(n => n.Pitch == 49).Weight < 0.1 * softSeg.Notes.Single(n => n.Pitch == 48).Weight,
+        "beat display: with the soft brush detector the beats count by their frame weight");
+}
+
 Console.WriteLine($"{passed} checks passed");
 
 static bool Throws(Action action) { try { action(); return false; } catch (ArgumentOutOfRangeException) { return true; } }

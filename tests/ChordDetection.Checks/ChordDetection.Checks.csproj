@@ -7,5 +7,9 @@
   <ItemGroup>
     <!-- The evaluation suite's parts (labels, metrics, spliced set, pass rules, regression check, audio by content). -->
     <Compile Include="../ChordDetection.Evaluation/Suite/*.cs" Link="Suite/%(Filename)%(Extension)" />
+    <Compile Include="../ChordDetection.Evaluation/Noisy.cs" Link="Noisy.cs" />
+    <!-- The chord page's saved settings (no WPF in it). -->
+    <Compile Include="../../src/楽フェクター/ChordDetection/Services/ChordPageSettings.cs" Link="App/ChordPageSettings.cs" />
+    <Compile Include="../../src/楽フェクター/ChordDetection/Services/SongSettingsStore.cs" Link="App/SongSettingsStore.cs" />
   </ItemGroup>
 </Project>

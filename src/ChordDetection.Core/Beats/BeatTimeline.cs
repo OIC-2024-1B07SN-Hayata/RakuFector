@@ -16,12 +16,49 @@ public sealed record BeatTimeline(IReadOnlyList<double> Beats, double Bpm, int B
     public BeatTimeline ScaleTime(double factor) =>
         this with { Beats = [.. Beats.Select(b => b * factor)], Bpm = Bpm / factor };
 
-    /// <summary>A bar grid for the timeline display (bar lines), from the first downbeat.</summary>
+    /// <summary>
+    /// A bar grid for the timeline display (bar lines), from the first downbeat. For estimated beats the tempo and bar 1 come
+    /// from a straight line fitted to the beats (<see cref="FitLine"/>): the tempo estimate (<see cref="Bpm"/>, from the
+    /// autocorrelation) and the placed beats can differ by a few BPM, and lines drawn at that tempo then drifted from the beats
+    /// and the chords by half a beat or more over a song. Known beats (recorded grid, annotations) keep their own tempo.
+    /// </summary>
     public BarGrid? ToBarGrid()
     {
-        if (Beats.Count == 0 || Bpm < BarGrid.MinBpm || Bpm > BarGrid.MaxBpm) return null;
-        double downbeat = Beats[Math.Clamp(DownbeatIndex, 0, Beats.Count - 1)];
-        return new BarGrid(Bpm, BeatsPerBar, downbeat);
+        if (Beats.Count == 0) return null;
+        int downbeatIndex = Math.Clamp(DownbeatIndex, 0, Beats.Count - 1);
+        double bpm = Bpm, downbeat = Beats[downbeatIndex];
+        if (Estimated && FitLine(Beats, 60.0 / Bpm) is { } fit)
+        {
+            bpm = 60.0 / fit.BeatSeconds;
+            downbeat = fit.TimeOf(fit.Numbers[downbeatIndex]);
+        }
+        if (!double.IsFinite(bpm) || bpm < BarGrid.MinBpm || bpm > BarGrid.MaxBpm) return null;
+        return new BarGrid(bpm, BeatsPerBar, downbeat);
+    }
+
+    /// <summary>A straight line through beat times: beat number n is at <see cref="Start"/> + n · <see cref="BeatSeconds"/>.</summary>
+    /// <param name="Numbers">The beat number given to each beat (a gap of about two beats skips a number).</param>
+    public sealed record LineFit(double Start, double BeatSeconds, IReadOnlyList<int> Numbers)
+    {
+        public double TimeOf(int number) => Start + number * BeatSeconds;
+    }
+
+    /// <summary>
+    /// Least-squares line through <paramref name="beats"/>, numbering them by their spacing in units of
+    /// <paramref name="beatSeconds"/> (so a missed beat does not bend the line); null with fewer than 4 beats.
+    /// </summary>
+    public static LineFit? FitLine(IReadOnlyList<double> beats, double beatSeconds)
+    {
+        ArgumentNullException.ThrowIfNull(beats);
+        if (beats.Count < 4 || !(beatSeconds > 0)) return null;
+        var numbers = new int[beats.Count];
+        for (int k = 1; k < beats.Count; k++)
+            numbers[k] = numbers[k - 1] + Math.Max(1, (int)Math.Round((beats[k] - beats[k - 1]) / beatSeconds));
+        double mn = numbers.Average(), mt = beats.Average(), sxy = 0, sxx = 0;
+        for (int k = 0; k < beats.Count; k++) { sxy += (numbers[k] - mn) * (beats[k] - mt); sxx += (numbers[k] - mn) * (numbers[k] - mn); }
+        if (sxx <= 0) return null;
+        double step = sxy / sxx;
+        return step > 0 ? new LineFit(mt - step * mn, step, numbers) : null;
     }
 
     /// <summary>

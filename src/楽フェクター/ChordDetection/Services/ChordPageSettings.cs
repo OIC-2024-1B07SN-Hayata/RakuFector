@@ -10,6 +10,16 @@ namespace ChordDetection.App.Services;
 /// </summary>
 public sealed record ChordPageSettings
 {
+    /// <summary>
+    /// Version of the detection defaults a file was written with. Raise it when the defaults of the judgement change:
+    /// older files then lose their judgement settings (<see cref="Migrated"/>), so they do not hide the new defaults.
+    /// 1 = the recommended values of the beat-wise pipeline, ふつう as the default change speed.
+    /// </summary>
+    public const int CurrentVersion = 1;
+
+    /// <summary><see cref="CurrentVersion"/> when the file was written; 0 = a file from before the version was kept.</summary>
+    public int Version { get; init; }
+
     public double TimelineSeconds { get; init; } = 30;
     public bool ShowDegrees { get; init; }
 
@@ -33,11 +43,18 @@ public sealed record ChordPageSettings
     /// <summary>Reference pitch (基準ピッチ) in Hz; the analysis pitches other values to 440 Hz.</summary>
     public int TuningHz { get; init; } = 440;
 
-    /// <summary>検出の感度: "Strict", "Normal" (default) or "Loose" (<see cref="ChordDetection.Core.DetectionSensitivity"/>).</summary>
+    /// <summary>
+    /// 検出の感度 as written by earlier builds: "Strict", "Normal" or "Loose". Kept so files stay readable both ways, but no
+    /// longer used: the analysis always runs at 標準 (<see cref="SensitivityFor"/>).
+    /// </summary>
     public string? Sensitivity { get; init; }
 
-    /// <summary>判定方式 (<see cref="ChordDetection.Core.DetectionPipeline"/> name); null = ストロークごと.</summary>
-    public string? Pipeline { get; init; }
+    /// <summary>
+    /// The sensitivity the analysis uses for a saved value (here or per song): always 標準. Measured on GuitarSet and code.wav,
+    /// 厳しめ and 緩め were below 標準 at every change speed (eval_results/fast_change/app_defaults_004–006), so the choice was
+    /// taken away (2026-12-18). Saved "Strict" / "Loose" are read as 標準; the files are not rewritten for it.
+    /// </summary>
+    public static ChordDetection.Core.DetectionSensitivity SensitivityFor(string? saved) => ChordDetection.Core.DetectionSensitivity.Normal;
 
     /// <summary>コード名の表し方: "Standard" (default; 7th, sus4 … shown) or "TriadWithBass" (三和音と分数コード).</summary>
     public string? ChordNameStyle { get; init; }
@@ -63,17 +80,34 @@ public sealed record ChordPageSettings
         : LegacyMinorTonicDegrees == true ? ChordDetection.Core.Music.MinorDegreeBase.MinorTonic
         : ChordDetection.Core.Music.MinorDegreeBase.RelativeMajor;
 
-    private static string FilePath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "FXForgeWpfCommonAudio", "chord-page.json");
+    /// <summary>
+    /// These settings, with the judgement settings (検出の感度, 切り替えの速さ) back at their defaults when the file is older than
+    /// <see cref="CurrentVersion"/>. Display settings and the tuning of the guitar are kept.
+    /// </summary>
+    public ChordPageSettings Migrated() =>
+        Version >= CurrentVersion ? this : this with { Version = CurrentVersion, Sensitivity = null, ChangeSpeed = null };
 
-    /// <summary>The saved settings; null when there are none or the file cannot be read.</summary>
-    public static ChordPageSettings? Load()
+    /// <summary>
+    /// What to write to chord-page.json. While a song is open (<paramref name="songOpen"/>), 検出の感度 and 切り替えの速さ belong to
+    /// that song (曲ごとの設定), so they stay as they are in <paramref name="common"/>, the common settings last read or written.
+    /// </summary>
+    public ChordPageSettings ForCommonFile(bool songOpen, ChordPageSettings? common) =>
+        songOpen ? this with { Sensitivity = common?.Sensitivity, ChangeSpeed = common?.ChangeSpeed } : this;
+
+    /// <summary>Folder of the page's settings files.</summary>
+    public static string DefaultDirectory => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FXForgeWpfCommonAudio");
+
+    private static string PathIn(string? directory) => Path.Combine(directory ?? DefaultDirectory, "chord-page.json");
+
+    /// <summary>The saved settings; null when there are none or the file cannot be read. <paramref name="directory"/>: null = <see cref="DefaultDirectory"/>.</summary>
+    public static ChordPageSettings? Load(string? directory = null)
     {
+        string path = PathIn(directory);
         try
         {
-            if (!File.Exists(FilePath) || new FileInfo(FilePath).Length > 65536) return null;
-            return JsonSerializer.Deserialize<ChordPageSettings>(File.ReadAllText(FilePath));
+            if (!File.Exists(path) || new FileInfo(path).Length > 65536) return null;
+            return JsonSerializer.Deserialize<ChordPageSettings>(File.ReadAllText(path))?.Migrated();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
@@ -82,18 +116,23 @@ public sealed record ChordPageSettings
     }
 
     /// <summary>Writes the settings (through a temporary file, so a crash never leaves half a file). Errors are ignored.</summary>
-    public void Save()
+    public void Save(string? directory = null) => WriteAtomically(PathIn(directory), JsonSerializer.Serialize(this));
+
+    /// <summary>
+    /// Writes <paramref name="text"/> through a temporary file, so a crash never leaves half a file. Errors are ignored:
+    /// not being able to keep the settings must not disturb the page.
+    /// </summary>
+    internal static void WriteAtomically(string path, string text)
     {
-        string temp = FilePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-            File.WriteAllText(temp, JsonSerializer.Serialize(this));
-            File.Move(temp, FilePath, overwrite: true);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(temp, text);
+            File.Move(temp, path, overwrite: true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // Not being able to keep the settings must not disturb the page.
         }
         finally
         {

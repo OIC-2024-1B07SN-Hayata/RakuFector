@@ -505,15 +505,11 @@
                                               ToolTip="音をどれだけ拾うか。音を拾いすぎるときは厳しめ、音が足りず N.C. が多いときは緩めにします（次の解析から有効）"/>
                                     <TextBlock Text="{Binding SelectedSensitivity.Description}" FontSize="12" Margin="2,6,0,0" TextWrapping="Wrap" Foreground="{DynamicResource TextMuted}"/>
 
-                                    <TextBlock Text="判定方式" FontSize="18" Margin="0,20,0,12" Foreground="{DynamicResource TextPrimary}"/>
-                                    <ComboBox Style="{StaticResource ThemedComboBox}" ItemsSource="{Binding Pipelines}" SelectedItem="{Binding SelectedPipeline}" DisplayMemberPath="Label" IsEnabled="{Binding IsIdle}"
-                                              ToolTip="コードをどの単位で判定するか（次の解析から有効）"/>
-                                    <TextBlock Text="{Binding SelectedPipeline.Description}" FontSize="12" Margin="2,6,0,0" TextWrapping="Wrap" Foreground="{DynamicResource TextMuted}"/>
-
-                                    <TextBlock Text="切り替えの速さ（拍ごと）" FontSize="18" Margin="0,20,0,12" Foreground="{DynamicResource TextPrimary}"/>
+                                    <TextBlock Text="切り替えの速さ" FontSize="18" Margin="0,20,0,12" Foreground="{DynamicResource TextPrimary}"/>
                                     <ComboBox Style="{StaticResource ThemedComboBox}" ItemsSource="{Binding ChangeSpeedOptions}" SelectedItem="{Binding SelectedChangeSpeed}" DisplayMemberPath="Label" IsEnabled="{Binding IsIdle}"
-                                              ToolTip="拍ごとの判定でコードがどれだけ変わりやすいか。解析済みの曲はすぐに表示が変わります（解析し直しません）"/>
+                                              ToolTip="コードがどれだけ変わりやすいか。解析済みの曲はすぐに表示が変わります（解析し直しません）"/>
                                     <TextBlock Text="{Binding SelectedChangeSpeed.Description}" FontSize="12" Margin="2,6,0,0" TextWrapping="Wrap" Foreground="{DynamicResource TextMuted}"/>
+                                    <TextBlock Text="コードが毎拍変わる曲は『速い』、迷ったら『ふつう』" FontSize="12" Margin="2,4,0,0" TextWrapping="Wrap" Foreground="{DynamicResource TextMuted}"/>
 
                                     <TextBlock Text="コード名の表し方" FontSize="18" Margin="0,20,0,12" Foreground="{DynamicResource TextPrimary}"/>
                                     <ComboBox Style="{StaticResource ThemedComboBox}" ItemsSource="{Binding ChordNameStyles}" SelectedItem="{Binding SelectedChordNameStyle}" DisplayMemberPath="Label"
