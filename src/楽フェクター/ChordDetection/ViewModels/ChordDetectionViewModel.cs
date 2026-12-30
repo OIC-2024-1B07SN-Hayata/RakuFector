@@ -238,7 +238,7 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
         nameof(SelectedTimelineZoom), nameof(ShowDegrees), nameof(SelectedMinorDegreeBase), nameof(SelectedLineDivision),
         nameof(SelectedFretLabel), nameof(IsFretboardOpen), nameof(SelectedFretboardTab), nameof(FretboardHeight),
         nameof(SelectedTuning), nameof(SelectedChordNameStyle),
-        nameof(SelectedChangeSpeed),
+        nameof(SelectedChangeSpeed), nameof(ShowEasyChords),
     };
 
     /// <summary>Restores saved settings; values that are no longer offered are left at their defaults.</summary>
@@ -247,6 +247,7 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
         if (saved is null) return;
         SelectedTimelineZoom = TimelineZooms.FirstOrDefault(z => z.Seconds == saved.TimelineSeconds) ?? SelectedTimelineZoom;
         ShowDegrees = saved.WantsDegrees;
+        ShowEasyChords = saved.ShowEasyChords;
         SelectedMinorDegreeBase = MinorDegreeBases.FirstOrDefault(b => b.Base == saved.MinorBase) ?? SelectedMinorDegreeBase;
         SelectedLineDivision = LineDivisions.FirstOrDefault(d => d.Division == saved.LineDivision) ?? SelectedLineDivision;
         if (Enum.TryParse<FretLabelMode>(saved.FretLabelMode, out var fretLabel))
@@ -267,6 +268,7 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
         Version = ChordPageSettings.CurrentVersion,
         TimelineSeconds = SelectedTimelineZoom?.Seconds ?? 30,
         ShowDegrees = ShowDegrees,
+        ShowEasyChords = ShowEasyChords,
         MinorDegreeBase = (SelectedMinorDegreeBase?.Base ?? MinorDegreeBase.RelativeMajor).ToString(),
         LineDivision = SelectedLineDivision?.Division ?? 32,
         FretLabelMode = (SelectedFretLabel?.Mode ?? FretLabelMode.NoteName).ToString(),
@@ -1431,13 +1433,14 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
         {
             var sounding = detected with { Chord = Transposer.Transpose(detected.Chord, Transpose) };
             soundingChords.Add(sounding);
+            string? easyForm = ShowEasyChords ? EasyChordForms.For(Transposer.Shape(sounding.Chord, Capo))?.Text : null;
             string? shape = Capo > 0 ? NoteSpeller.SharpChordName(Transposer.Shape(sounding.Chord, Capo)) : null;
             var (main, sub) = Labels(sounding.Chord, key);
             // Other readings (候補), spelled for the key; the candidates were transposed with the chord.
             var alternatives = sounding.Chord.Candidates.Skip(1).Where(c => c.Probability >= 0.01).Take(2)
                 .Select(c => new ChordAlternative(NoteSpeller.ChordName(c.Chord, key), $"{c.Probability * 100:0}%"))
                 .ToList();
-            Chords.Add(new ChordRowViewModel(sounding, main, sub, shape, NotesIn(detected, key), PixelsPerSecond, alternatives));
+            Chords.Add(new ChordRowViewModel(sounding, main, sub, shape, NotesIn(detected, key), PixelsPerSecond, alternatives, easyForm));
         }
         HasChords = Chords.Count > 0;
         UpdateKeyBadge();
@@ -1793,6 +1796,24 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
         set { if (value) SelectedFretboardTab = FretboardTab.Scale; }
     }
 
+    /// <summary>
+    /// かんたんコード: barre chords are shown in an easy form with the same notes (<see cref="EasyChordForms"/>), in the
+    /// timeline and in the chord-form tab. Display only, no re-analysis.
+    /// </summary>
+    [ObservableProperty] private bool _showEasyChords;
+
+    partial void OnShowEasyChordsChanged(bool value)
+    {
+        _formsFor = null; // the list of forms changes for the same chord
+        RefreshDisplay();
+    }
+
+    /// <summary>Easy form of the shape (the first of <see cref="_forms"/>); null when off or not needed.</summary>
+    private ChordForm? _easyForm;
+
+    /// <summary>"2〜4弦だけを弾く ・ 音は同じ F A C" under an easy form; otherwise empty.</summary>
+    [ObservableProperty] private string _easyFormNote = "";
+
     /// <summary>Forms of the shape at the playback position, easiest first, and the one shown.</summary>
     private IReadOnlyList<ChordForm> _forms = [];
     private int _formIndex;
@@ -1860,6 +1881,8 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
         {
             _forms = [];
             _formsFor = null;
+            _easyForm = null;
+            EasyFormNote = "";
             HasChordForm = false;
             ChordFormHint = HasPlayback
                 ? "再生位置にコードがありません（タイムラインのコードをクリックすると、そのフォームを表示します）"
@@ -1877,7 +1900,9 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
         var shape = Transposer.Shape(chord, Capo); // with a capo the form is the shape to fret
         if (shape.Name != _formsFor?.Name) // by name: the confidence data makes each copy a different record
         {
-            _forms = ChordForms.For(shape);
+            _easyForm = ShowEasyChords ? EasyChordForms.For(shape) : null;
+            var usual = ChordForms.For(shape);
+            _forms = _easyForm is { } first ? [first, .. usual.Where(f => f.Text != first.Text)] : usual;
             _formIndex = 0;
             _formsFor = shape;
         }
@@ -1894,7 +1919,7 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
         {
             HasChordForm = false;
             ChordFormHint = $"{ChordFormName} のフォームはまだ用意していません";
-            ChordFormText = "";
+            ChordFormText = EasyFormNote = "";
             CurrentChordForm = null;
             ChordDiagramDots = ChordFormMarks = [];
             ChordFormMutedStrings = [];
@@ -1915,8 +1940,21 @@ public sealed partial class ChordDetectionViewModel : ObservableObject, IDisposa
         ChordFormMutedStrings = [.. Enumerable.Range(0, 6).Where(s => form.FretOn(s) is null)];
         ChordFormFretCount = fretCount;
         CurrentChordForm = form;
-        ChordFormText = form.Text;
-        AlternateFormText = $"別のフォーム（{_formIndex + 1}/{_forms.Count}）";
+        if (_easyForm is not null && _formIndex == 0)
+        {
+            // An easy form uses neighbouring strings only: name them (1st string = highest).
+            var strings = Enumerable.Range(0, 6).Where(s => form.FretOn(s) is not null).ToList();
+            var names = chord.Type!.Intervals.Select(i => NoteSpeller.Name(PitchClasses.Of(chord.Root + i), key));
+            ChordFormText = $"{form.Text}（元の形 {_forms[1].Text}）";
+            EasyFormNote = $"{strings[0] + 1}〜{strings[^1] + 1}弦だけを弾く ・ 音は同じ {string.Join(" ", names)}";
+            AlternateFormText = "元の形を見る";
+        }
+        else
+        {
+            ChordFormText = form.Text;
+            EasyFormNote = "";
+            AlternateFormText = $"別のフォーム（{_formIndex + 1}/{_forms.Count}）";
+        }
         ChordFormHint = "";
         HasChordForm = true;
     }
