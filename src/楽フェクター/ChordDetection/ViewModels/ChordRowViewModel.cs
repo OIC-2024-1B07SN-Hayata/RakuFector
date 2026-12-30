@@ -17,8 +17,9 @@ public sealed class ChordRowViewModel
     /// <param name="shape">Shape to fret with the capo, e.g. "G"; null without a capo.</param>
     /// <param name="pixelsPerSecond">Timeline scale (タイムラインの幅).</param>
     /// <param name="alternatives">Other readings (候補), most probable first; shown under a doubtful chord.</param>
+    /// <param name="easyForm">Easy form of a barre chord as TAB text, e.g. "xx321x" (かんたんコード); null when off or not needed.</param>
     public ChordRowViewModel(DisplayedChord chord, string name, string degree, string? shape, string notes, double pixelsPerSecond,
-        IReadOnlyList<ChordAlternative>? alternatives = null)
+        IReadOnlyList<ChordAlternative>? alternatives = null, string? easyForm = null)
     {
         Confidence = chord.Chord.Confidence;
         ConfidenceLevel = Confidence is not { } c || c >= ChordConfidence.High ? ConfidenceLevel.High
@@ -32,6 +33,7 @@ public sealed class ChordRowViewModel
         Name = name;
         Degree = degree;
         ShapeText = shape is null ? "" : $"押さえる形 {shape}";
+        EasyForm = easyForm ?? "";
         Notes = notes;
         // Only the background fades with the confidence; the text stays white.
         Color = Faded(RootColor(chord.Chord), ConfidenceLevel);
@@ -70,6 +72,20 @@ public sealed class ChordRowViewModel
 
     public bool HasDegree => Degree.Length > 0;
 
+    /// <summary>Easy form as TAB text, e.g. "xx321x"; empty when かんたんコード is off or the chord needs none.</summary>
+    public string EasyForm { get; }
+
+    /// <summary>"かんたん xx321x" under the name; only the frets in a short block, empty when not even they fit.</summary>
+    public string EasyLabel => EasyForm.Length == 0 ? ""
+        : EasyRoom >= 116 ? $"かんたん {EasyForm}"
+        : EasyRoom >= 60 ? EasyForm
+        : "";
+
+    public bool HasEasyLabel => EasyLabel.Length > 0;
+
+    /// <summary>Width left for the label: without the block's padding and, on a doubtful chord, its "%" and "?".</summary>
+    private double EasyRoom => Width - 16 - (ShowConfidence ? 60 : 0);
+
     /// <summary>"押さえる形 G" with a capo; empty without.</summary>
     public string ShapeText { get; }
 
@@ -89,7 +105,8 @@ public sealed class ChordRowViewModel
     /// <summary>Tooltip: time, detailed-level names and notes.</summary>
     public string ToolTip => $"{Name}  {StartText} – {EndText}（{DurationText}）\n音: {Notes}"
         + (HasDegree ? $"\nディグリー {Degree}" : "")
-        + (ShapeText.Length > 0 ? $"\n{ShapeText}" : "");
+        + (ShapeText.Length > 0 ? $"\n{ShapeText}" : "")
+        + (EasyForm.Length > 0 ? $"\nかんたん {EasyForm}" : "");
 
     /// <summary>Background colour; the hue follows the root so equal chords look alike.</summary>
     public string Color { get; }

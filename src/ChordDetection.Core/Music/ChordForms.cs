@@ -32,6 +32,22 @@ public sealed record ChordForm(IReadOnlyList<int?> Frets)
     /// <summary>Lowest fret played, counting open strings as 0. Forms are ordered by it.</summary>
     public int Position => Frets.Where(f => f is not null).Select(f => f!.Value).DefaultIfEmpty(0).Min();
 
+    /// <summary>Number of notes held down (open strings do not count).</summary>
+    public int FrettedCount => Frets.Count(f => f > 0);
+
+    /// <summary>
+    /// True when one finger holds the lowest fret from the lowest played string to the 1st string (セーハ).
+    /// Up to three notes are not a barre: they are fretted with one finger each.
+    /// </summary>
+    public bool IsBarre
+    {
+        get
+        {
+            var played = Frets.Where(f => f is not null).ToList();
+            return FrettedCount > 3 && !played.Contains(0) && FretOn(0) == MinFret && played[0] == MinFret;
+        }
+    }
+
     /// <summary>Parses "x02230" (one character per string) or "x-12-14-14-13-x".</summary>
     public static ChordForm Parse(string text)
     {

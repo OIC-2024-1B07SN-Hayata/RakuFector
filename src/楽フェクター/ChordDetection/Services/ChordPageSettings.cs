@@ -31,6 +31,9 @@ public sealed record ChordPageSettings
     /// <summary>"NoteName" (default) or "Interval": what the fretboard dots show.</summary>
     public string? FretLabelMode { get; init; }
 
+    /// <summary>True when barre chords are shown in their easy form (かんたんコード); off by default.</summary>
+    public bool ShowEasyChords { get; init; }
+
     /// <summary>True when the fretboard panel (指板) was open.</summary>
     public bool FretboardOpen { get; init; }
 

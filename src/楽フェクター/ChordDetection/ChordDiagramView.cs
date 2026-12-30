@@ -81,10 +81,9 @@ public sealed class ChordDiagramView : FrameworkElement
 
         // Barre: the lowest fret held from the lowest played string to the 1st string
         int minFret = form.MinFret;
-        int lowest = Enumerable.Range(0, Strings).Last(s => form.FretOn(s) is not null);
-        if (minFret > 0 && form.FretOn(0) == minFret && form.FretOn(lowest) == minFret && lowest > 0
-            && Enumerable.Range(0, lowest + 1).All(s => form.FretOn(s) is null or > 0))
+        if (form.IsBarre)
         {
+            int lowest = Enumerable.Range(0, Strings).Last(s => form.FretOn(s) is not null);
             double y = Y(minFret);
             dc.DrawRoundedRectangle(WithOpacity(LabelBrush, 0.35), null,
                 new Rect(X(lowest) - r, y - r * 0.75, X(0) - X(lowest) + 2 * r, r * 1.5), r * 0.75, r * 0.75);

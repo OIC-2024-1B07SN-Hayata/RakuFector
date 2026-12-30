@@ -117,6 +117,37 @@ Check(ChordForms.For(noChord).Count == 0, "N.C. has no form");
 Check(ChordForm.Parse("x-12-14-14-13-x").Text == "x-12-14-14-13-x" && ChordForm.Parse("x02230").FretOn(5) is null
     && ChordForm.Parse("x02230").FretOn(1) == 3, "form text and string order");
 
+// ---------- Easy forms (かんたんコード) ----------
+string? Easy(int root, string symbol) => EasyChordForms.For(new ChordResult(root, catalog[symbol], null, 1))?.Text;
+Check(Easy(5, "") == "xx321x" && Easy(10, "") == "xx0331" && Easy(7, "m") == "xx0333", $"easy F / Bb / Gm: {Easy(5, "")} {Easy(10, "")} {Easy(7, "m")}");
+Check(Easy(0, "") is null && Easy(2, "m") is null && Easy(11, "7") is null && Easy(5, "5") is null && EasyChordForms.For(noChord) is null,
+    "open chords, power chords and N.C. have no easy form");
+Check(ChordForm.Parse("133211").IsBarre && ChordForm.Parse("x24432").IsBarre && !ChordForm.Parse("x32010").IsBarre
+    && !ChordForm.Parse("022000").IsBarre && !ChordForm.Parse("xxx333").IsBarre && !ChordForm.Parse("x0222x").IsBarre, "barre or not");
+var easyProblems = new List<string>();
+foreach (var type in catalog.Types)
+{
+    var row = new List<string>();
+    for (int root = 0; root < 12; root++)
+    {
+        var chord = new ChordResult(root, type, null, 1);
+        var easy = EasyChordForms.For(chord);
+        row.Add(easy?.Text ?? "-");
+        if (type.Symbol is "" or "m" && easy is null && !ChordForms.For(chord)[0].Frets.Contains(0)) easyProblems.Add($"{chord.Name}: none");
+        if (easy is null) continue;
+        var strings = Enumerable.Range(0, 6).Where(s => easy.FretOn(s) is not null).ToList();
+        var sounding = strings.Select(s => PitchClasses.Of(Fretboard.StandardTuning[s] + easy.FretOn(s)!.Value)).ToHashSet();
+        if (!sounding.SetEquals(Fretboard.ChordTones(chord))) easyProblems.Add($"{chord.Name} {easy}: other notes");
+        if (easy.FrettedCount > 3 || easy.IsBarre || easy.MaxFret - easy.MinFret > 2) easyProblems.Add($"{chord.Name} {easy}: not easy");
+        if (strings[^1] - strings[0] != strings.Count - 1) easyProblems.Add($"{chord.Name} {easy}: muted string in between");
+    }
+    Console.WriteLine($"  easy {type.Symbol,-6} {string.Join(" ", row)}");
+}
+Check(easyProblems.Count == 0, "easy forms keep every note and need no barre: " + string.Join("; ", easyProblems.Take(5)));
+Check(!new ChordDetection.App.Services.ChordPageSettings().ShowEasyChords
+    && System.Text.Json.JsonSerializer.Deserialize<ChordDetection.App.Services.ChordPageSettings>(System.Text.Json.JsonSerializer.Serialize(
+        new ChordDetection.App.Services.ChordPageSettings { ShowEasyChords = true }))!.ShowEasyChords, "かんたんコード is off by default and kept");
+
 var asus4Marks = Fretboard.ChordFormMarks(ChordForm.Parse("x02230"), Asus4);
 Check(asus4Marks.Single(m => m.StringIndex == 4 && m.Fret == 0).Kind == FretMarkKind.FormRoot, "Asus4: open 5th string is the root");
 Check(!asus4Marks.Any(m => m.StringIndex == 5 && (m.Kind is FretMarkKind.FormRoot or FretMarkKind.FormTone || m.Fret == 0)), "Asus4: 6th string muted, nothing on its open string");
