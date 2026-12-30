@@ -242,6 +242,7 @@ public partial class DrumEditorView : UserControl
         UpdateAdvancedTransport(stopped); UpdatePolishStatus();
         UpdateEditToolbar();
         Status.Text = preparingAudio ? "● WAV音源を準備中…" : $"● {audio?.Status ?? "音声：未接続"}    ● {(preparedKit != null ? $"WAV · {InstrumentCatalog.Count}音色 · 44.1kHz" : "音源：未準備")}    {(count > 0 ? $"カウントイン {count}/{P.BeatsPerBar}" : IsPlaying ? "再生中" : "停止")}    {P.Notes.Count}音 · 選択{selectedNotes.Count}音{(audio?.UnderrunCount > 0 ? $"    バッファ不足: {audio.UnderrunCount}回" : "")}{(audioError.Length > 0 ? "    音源エラー: " + audioError : "")}";
+        PublishFootswitchState();
     }
     void LayoutChanged(object sender, SizeChangedEventArgs e) { if (DrumGrid != null && !refreshing) UpdateLayoutWidths(); }
     void UpdateLayoutWidths()
@@ -723,6 +724,145 @@ public partial class DrumEditorView : UserControl
     /// <summary>Stops playback started by <see cref="StartTransportAsync"/> (or by the editor).</summary>
     public void StopTransport() { if (IsPlaying) Stop(); }
 
+   
+    // FOOTSWITCH - SHARED DRUM CONTROLS
+  
+
+    // Current playback state
+    public bool FootswitchIsPlaying => IsPlaying;
+
+    // Current count-in state
+    public bool FootswitchCountInEnabled => countInEnabled;
+
+    // Allow tempo editing only when stopped
+    public bool FootswitchCanEdit =>
+        !IsPlaying && !busy && !preparingAudio;
+
+    // Allow playback when the editor is ready
+    public bool FootswitchCanTogglePlayback =>
+        IsPlaying || (!busy && !preparingAudio);
+
+    // Notify the Footswitch when something changes
+    public event Action? FootswitchStateChanged;
+
+    private (
+        int Bpm,
+        int Meter,
+        bool Playing,
+        bool Metronome,
+        bool CountIn,
+        bool Busy,
+        bool Preparing
+    ) _lastFootswitchState;
+
+    private void PublishFootswitchState()
+    {
+        var state = (
+            P.Bpm,
+            P.BeatsPerBar,
+            IsPlaying,
+            P.MetronomeEnabled,
+            countInEnabled,
+            busy,
+            preparingAudio
+        );
+
+        if (state == _lastFootswitchState)
+            return;
+
+        _lastFootswitchState = state;
+
+        FootswitchStateChanged?.Invoke();
+    }
+
+
+    // BPM + / -
+    public void ChangeBpmFromFootswitch(int delta)
+    {
+        if (!FootswitchCanEdit)
+            return;
+
+        Change(p =>
+            p.Bpm = Math.Clamp(p.Bpm + delta, 1, 300));
+    }
+
+
+    // TAP BPM
+    public void TapBpmFromFootswitch()
+    {
+        if (!FootswitchCanEdit)
+            return;
+
+        Tap(this, new RoutedEventArgs());
+    }
+
+
+    // TIME SIGNATURE
+    public void SetMeterFromFootswitch(int meter)
+    {
+        if (!FootswitchCanEdit)
+            return;
+
+        if (meter < 3 || meter > 6)
+            return;
+
+        ChangeMeter(meter);
+    }
+
+
+    // METRONOME
+    public void ToggleMetronomeFromFootswitch()
+    {
+        if (busy)
+            return;
+
+        Metronome(this, new RoutedEventArgs());
+    }
+
+
+    // COUNT IN
+    public void ToggleCountInFromFootswitch()
+    {
+        if (!FootswitchCanEdit)
+            return;
+
+        ToggleCountIn(this, new RoutedEventArgs());
+    }
+
+
+    // PLAY / STOP
+    public async Task TogglePlaybackFromFootswitchAsync()
+    {
+        if (IsPlaying)
+        {
+            Stop();
+            return;
+        }
+
+        if (busy || preparingAudio)
+            return;
+
+        // Prepare existing Drum Editor audio
+        if (audio?.Connected != true)
+        {
+            await PrepareAudio();
+        }
+
+        if (busy || preparingAudio)
+            return;
+
+        if (audio?.Connected != true)
+            return;
+
+        // Use original playback functionality
+        TogglePlayback(this, new RoutedEventArgs());
+    }
+
+
+
+   
+    // END SHARED DRUM CONTROLS
+   
     static async Task<bool> WaitUntil(Func<bool> condition, int timeoutMilliseconds)
     {
         var clock = Stopwatch.StartNew();
